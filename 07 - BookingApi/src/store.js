@@ -5,6 +5,13 @@
 // so a restart (or a deploy) loses nothing. It is deliberately
 // small: load once at startup, save after every mutation.
 //
+// Day 5: the data directory is no longer baked in. server.js
+// passes config.dataDir (from BOOKING_DATA_DIR, see config.js),
+// so the host can keep the booking file on a persisted volume
+// instead of next to the code. The default is unchanged —
+// <repo>/07 - BookingApi/data/bookings.json — so a laptop run
+// with no env vars behaves exactly as before.
+//
 // Rules the store follows:
 // - Atomic writes: write to a temp file, then rename over the real
 //   file. A crash mid-write leaves the old file intact, never a
@@ -16,31 +23,37 @@
 // - The store owns the shape: only plain JSON-serialisable booking
 //   objects go in, so what is saved is exactly what is loaded.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { defaultDataDir } from "./config.js";
 
-const DATA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
-export const DATA_FILE = join(DATA_DIR, "bookings.json");
+export function dataFile(dataDir = defaultDataDir()) {
+  return join(dataDir, "bookings.json");
+}
 
-export function loadBookings() {
+// Kept for callers that used the old constant: the default file.
+export const DATA_FILE = dataFile();
+
+export function loadBookings(dataDir = defaultDataDir()) {
+  const file = dataFile(dataDir);
   try {
-    const raw = readFileSync(DATA_FILE, "utf-8");
+    const raw = readFileSync(file, "utf-8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
-      console.warn(`[store] ${DATA_FILE} is not an array — starting empty`);
+      console.warn(`[store] ${file} is not an array — starting empty`);
       return [];
     }
     return parsed;
   } catch (err) {
     if (err.code === "ENOENT") return []; // first run: no file yet
-    console.warn(`[store] could not load ${DATA_FILE} (${err.message}) — starting empty`);
+    console.warn(`[store] could not load ${file} (${err.message}) — starting empty`);
     return [];
   }
 }
 
-export function saveBookings(bookings) {
-  mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${DATA_FILE}.tmp`;
+export function saveBookings(bookings, dataDir = defaultDataDir()) {
+  const file = dataFile(dataDir);
+  mkdirSync(dataDir, { recursive: true });
+  const tmpFile = `${file}.tmp`;
   writeFileSync(tmpFile, JSON.stringify(bookings, null, 2));
-  renameSync(tmpFile, DATA_FILE); // atomic on the same filesystem
+  renameSync(tmpFile, file); // atomic on the same filesystem
 }

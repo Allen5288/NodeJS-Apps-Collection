@@ -1,0 +1,38 @@
+# Run BookingApi as a systemd service on a Linux host (Ubuntu/Debian).
+# Install:
+#   sudo cp -r "07 - BookingApi" /opt/bookingapi
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin bookingapi
+#   sudo mkdir -p /etc/bookingapi /var/lib/bookingapi
+#   sudo chown bookingapi:bookingapi /var/lib/bookingapi
+#   # /etc/bookingapi/env — the ONLY place a secret lives (root-readable):
+#   #   PORT=3000
+#   #   HOST=127.0.0.1
+#   #   BOOKING_API_KEY=<the salon's key — generate one, never commit it>
+#   #   BOOKING_DATA_DIR=/var/lib/bookingapi
+#   sudo chmod 600 /etc/bookingapi/env
+#   sudo cp deploy/bookingapi.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now bookingapi
+#   sudo systemctl status bookingapi   # and: curl localhost:3000/health
+#   sudo journalctl -u bookingapi -f  # logs
+# A reverse proxy (nginx/Caddy) in front terminates TLS and forwards
+# to 127.0.0.1:3000 — the API never listens on a public address
+# itself (HOST defaults to 127.0.0.1 for exactly this reason).
+[Unit]
+Description=BookingApi — appointment booking API for a small salon / clinic
+After=network.target
+
+[Service]
+Type=simple
+User=bookingapi
+Group=bookingapi
+WorkingDirectory=/opt/bookingapi
+EnvironmentFile=/etc/bookingapi/env
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+# The booking file lives in BOOKING_DATA_DIR, not in /opt — a
+# redeploy that replaces /opt/bookingapi never touches the data.
+
+[Install]
+WantedBy=multi-user.target

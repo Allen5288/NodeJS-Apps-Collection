@@ -16,6 +16,7 @@ the day's bookings and never double-books a slot.
 - Bookings survive a restart — they are stored in
   `data/bookings.json` (see `src/store.js`), so a deploy never
   loses the day's appointments.
+- Backed up daily — `scripts/backup.sh` copies the booking file to `backups/` and prunes old copies, so a lost disk costs a restore, not the day's appointments.
 - Every error uses one public shape (`code`, `message`,
   `correlationId`) — the safe-error-response practice from
   `00 - BestPractiseSummary/02 - Error Handler` (2.14), applied
@@ -89,9 +90,17 @@ Node 18+, no dependencies — `node:http` only, no install step.
 4. **Auth + tests (done 2026-11-28):** API-key auth for the business side (bookings list,
    cancel) instead of the JWT in the plan — one salon, one key, no token machinery; public read for slots and public booking unchanged. `node --test` coverage of auth and the
    double-booking guard and validation (12 tests).
-5. **Deploy notes + ship checklist:** run as a service, env config,
-   backup of the booking file; case finished.
-
+5. **Deploy notes + ship checklist (done 2026-11-29):** env config
+   centralised in `src/config.js` (PORT / HOST / BOOKING_DATA_DIR,
+   fail-fast on a bad PORT), systemd unit in
+   `deploy/bookingapi.service`, daily backup in
+   `scripts/backup.sh` with a tried restore path, and config tests
+   (6 tests). **Case finished** — a salon can run this: book, list,
+   cancel, restart without losing a booking, and restore from
+   backup. What it does not do, stated plainly: one process only,
+   no multi-staff permissions (that is where the JWT idea from day
+   4 comes back), and no database — SQLite is the next case if the
+   salon outgrows a JSON file.
 
 
 
@@ -244,3 +253,88 @@ npm test   # 12 tests, 0 failures
    plan — one salon, one key, no token machinery; public read for
    slots and public booking unchanged. `node --test` coverage of
    auth and the double-booking guard and validation (12 tests).
+
+## Deploy notes + ship checklist (day 5)
+
+Days 1–4 built a working booking API. Today it becomes something
+the salon can actually run: one place for every setting, a service
+that restarts itself, and a backup of the one file that matters.
+
+### Env config — `src/config.js`
+
+Every setting the server reads from the environment is listed in
+one module, with its default and its rule:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PORT` | `3000` | Port to listen on. Must be a whole number 1–65535 — a bad value fails fast at startup with the variable named, instead of starting on a wrong port. |
+| `HOST` | `127.0.0.1` | Address to bind. Localhost only by default: the API is never exposed to a network until a reverse proxy or a systemd unit says otherwise. |
+| `BOOKING_DATA_DIR` | `data/` next to the code | Where `bookings.json` lives. Point it at a persisted volume on the host, so a redeploy that replaces the code never touches the data. |
+| `BOOKING_API_KEY` | (unset = dev mode) | The salon's key, owned by `auth.js`. It comes from the host's env file, never from this repo. |
+
+`node src/server.js` with no env vars behaves exactly as before
+(port 3000, localhost, `data/`). `createServer()` takes a config
+object, so tests can pass a temp data dir and never touch the real
+day sheet — see `test/config.test.js`.
+
+### Run as a service — `deploy/bookingapi.service`
+
+A systemd unit for a Linux host (install steps are in the file
+itself): a dedicated `bookingapi` user, the env file at
+`/etc/bookingapi/env` (root-readable, `chmod 600` — the only place
+a secret lives), `Restart=on-failure`, and the data directory on a
+persisted volume. A reverse proxy (nginx/Caddy) in front terminates
+TLS and forwards to `127.0.0.1:3000`.
+
+```bash
+sudo systemctl enable --now bookingapi
+sudo systemctl status bookingapi
+curl localhost:3000/health   # -> {"status":"ok"}
+sudo journalctl -u bookingapi -f
+```
+
+### Backup — `scripts/backup.sh`
+
+The booking file is the business: lose it and the salon loses the
+day's appointments. The script copies `data/bookings.json` to a
+timestamped file under `backups/`, refuses to back up a file that
+does not parse (a corrupt source must be noticed here, not on
+restore day), and deletes backups older than 7 days so a daily
+cron never fills the disk. Run it from cron once a day:
+
+```bash
+0 2 * * * bash /opt/bookingapi/scripts/backup.sh >> /var/log/bookingapi-backup.log 2>&1
+```
+
+Restore is one copy back — stop the server first, so it does not
+overwrite the restored file on its next save:
+
+```bash
+sudo systemctl stop bookingapi
+cp backups/bookings-2026-11-29-020000.json data/bookings.json
+sudo systemctl start bookingapi
+```
+
+### Ship checklist
+
+- [ ] `BOOKING_API_KEY` set on the host (env file, never the repo)
+- [ ] `HOST` / `PORT` set, bound to `127.0.0.1` behind a reverse proxy
+- [ ] `BOOKING_DATA_DIR` on a persisted volume, not under the code
+- [ ] Backup cron running — and a restore tried once, before it is needed
+- [ ] `npm test` green, Node 18+
+- [ ] `curl localhost:3000/health` answers `{"status":"ok"}`
+- [ ] One process only — the JSON store is single-process by design (see "Persistence" above); SQLite is the step that fixes that
+
+### Build plan update
+
+5. **Deploy notes + ship checklist (done 2026-11-29):** env config
+   centralised in `src/config.js` (PORT / HOST / BOOKING_DATA_DIR,
+   fail-fast on a bad PORT), systemd unit in
+   `deploy/bookingapi.service`, daily backup in
+   `scripts/backup.sh` with a tried restore path, and config tests
+   (6 tests). **Case finished** — a salon can run this: book, list,
+   cancel, restart without losing a booking, and restore from
+   backup. What it does not do, stated plainly: one process only,
+   no multi-staff permissions (that is where the JWT idea from day
+   4 comes back), and no database — SQLite is the next case if the
+   salon outgrows a JSON file.
