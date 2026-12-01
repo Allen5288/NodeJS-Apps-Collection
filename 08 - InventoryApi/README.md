@@ -22,20 +22,18 @@ for it.
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/health` | `{"status":"ok"}` |
-| GET | `/products` | All products with stock |
-| GET | `/products/:id` | One product |
-| POST | `/products` | Add a product (201; 409 if the id exists) |
-| PATCH | `/products/:id/stock` | Change stock: `{delta, reason}` (422 if it would go below 0) |
-| GET | `/low-stock?threshold=5` | Products at or below the threshold, emptiest first |
-
+|GET|`/items`|List all stock|
+|GET|`/changes`|Change log, newest first|
+|POST|`/items`|Add a stock line — body { name, quantity, priceAud }|
+|PATCH|`/items/:id`|Adjust quantity by delta — body { delta }|
+|DELETE|`/items/:id`|Remove a stock line|
 Every error uses the one public shape — `code`, `message`,
 `correlationId`, and a `details` array for validation errors —
 so the client can fix the request instead of guessing what was
 wrong. Stock never goes below zero: a change that would take it
 negative is a 422 `STOCK_UNDERFLOW`, not a silent negative shelf.
 
-## Run it (day 1 — routes + in-memory store)
+## Run it (day 2 — JSON file persistence)
 
 ```bash
 cd "08 - InventoryApi"
@@ -43,13 +41,9 @@ node src/server.js            # -> http://127.0.0.1:3000
 ```
 
 ```bash
-curl http://127.0.0.1:3000/low-stock
-curl -X PATCH http://127.0.0.1:3000/products/mirror-arch/stock \
-  -H "Content-Type: application/json" \
-  -d '{"delta": 2, "reason": "delivery from supplier"}'
-curl -X PATCH http://127.0.0.1:3000/products/mirror-arch/stock \
-  -H "Content-Type: application/json" \
-  -d '{"delta": -5, "reason": "sold at market stall"}'   # 422 — only 4 in stock
+curl http://localhost:3000/items
+curl -X POST http://localhost:3000/items -H "Content-Type: application/json" -d '{"name": "Stoneware Mug", "quantity": 12, "priceAud": 24}'
+curl http://localhost:3000/changes
 ```
 
 ## Build plan
@@ -57,8 +51,7 @@ curl -X PATCH http://127.0.0.1:3000/products/mirror-arch/stock \
 1. **Routes + in-memory store (done 2026-11-30):** products list
    and detail, create with validation, stock adjust with reason
    and underflow guard, low-stock list. Tests: `npm test`.
-2. **Persistence:** JSON file store with atomic writes, same shape
-   as the BookingApi case — stock survives a restart.
+2. **Persistence:** JSON file store with atomic writes, same shape    as the BookingApi case — stock survives a restart. ✅ Done 2026-12-01 (commit 2 of 5).
 3. **Validation at the boundary:** move the checks into
    `src/validate.js`, unknown-field rejection, real stock rules.
 4. **Auth + tests:** API key for stock changes (reads stay public),
@@ -68,6 +61,5 @@ curl -X PATCH http://127.0.0.1:3000/products/mirror-arch/stock \
 
 ## What I will add next
 
-- Day 2: the JSON file store (`src/store.js`) — atomic temp-file +
-  rename writes, corrupt file warns and starts empty, and a
-  stock-change log so the reasons are kept, not just the numbers.
+- Day 3: low-stock alerts and a stock-value summary.
+  
