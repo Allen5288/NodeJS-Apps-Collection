@@ -3,13 +3,13 @@
 // Each test gets a fresh store in a temp dir, so tests never touch
 // the real data/inventory.json and never see each other's items.
 
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { createServer } = require('../src/server');
-const { Store } = require('../src/store');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer } from '../src/server.js';
+import { Store } from '../src/store.js';
 
 function withServer(fn) {
   return async () => {
@@ -141,4 +141,50 @@ test('a corrupt store file starts empty and refuses to save', withServer(async (
   // The corrupt file is untouched — the shop's data is still there
   // to be repaired, not silently overwritten.
   assert.equal(fs.readFileSync(file, 'utf8'), '{corrupt json');
+}));
+
+test('GET /low-stock lists the emptiest first, within the threshold', withServer(async (base) => {
+  await postItem(base, { name: 'Stoneware Mug', quantity: 12, priceAud: 24 });
+  await postItem(base, { name: 'Linen Tea Towel', quantity: 2, priceAud: 12 });
+  await postItem(base, { name: 'Ceramic Vase', quantity: 0, priceAud: 45 });
+  const res = await fetch(`${base}/low-stock`);
+  assert.equal(res.status, 200);
+  const low = await res.json();
+  assert.deepEqual(low.map((item) => item.name), ['Ceramic Vase', 'Linen Tea Towel']);
+  // A tighter threshold drops the tea towel too.
+  const strict = await (await fetch(`${base}/low-stock?threshold=1`)).json();
+  assert.deepEqual(strict.map((item) => item.name), ['Ceramic Vase']);
+}));
+
+test('GET /low-stock rejects a bad threshold', withServer(async (base) => {
+  const res = await fetch(`${base}/low-stock?threshold=-1`);
+  assert.equal(res.status, 400);
+  const nan = await fetch(`${base}/low-stock?threshold=abc`);
+  assert.equal(nan.status, 400);
+}));
+
+test('GET /summary totals the shelf value', withServer(async (base) => {
+  await postItem(base, { name: 'Stoneware Mug', quantity: 12, priceAud: 24 });
+  await postItem(base, { name: 'Linen Tea Towel', quantity: 2, priceAud: 12 });
+  const summary = await (await fetch(`${base}/summary`)).json();
+  assert.deepEqual(summary, { totalValueAud: 312, itemCount: 2, totalUnits: 14 });
+}));
+
+test('GET /summary on an empty shop is zeros, not an error', withServer(async (base) => {
+  const summary = await (await fetch(`${base}/summary`)).json();
+  assert.deepEqual(summary, { totalValueAud: 0, itemCount: 0, totalUnits: 0 });
+  assert.deepEqual(await (await fetch(`${base}/low-stock`)).json(), []);
+}));
+
+test('low-stock follows sales: selling down moves an item onto the list', withServer(async (base) => {
+  await postItem(base, { name: 'Stoneware Mug', quantity: 6, priceAud: 24 });
+  assert.deepEqual(await (await fetch(`${base}/low-stock`)).json(), []);
+  await fetch(`${base}/items/1`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delta: -2 }),
+  });
+  const low = await (await fetch(`${base}/low-stock`)).json();
+  assert.equal(low.length, 1);
+  assert.equal(low[0].quantity, 4);
 }));
