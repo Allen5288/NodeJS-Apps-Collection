@@ -8,8 +8,8 @@
 // the file format can change later (SQLite, a hosted DB) without
 // touching a route.
 
-const fs = require('node:fs');
-const path = require('node:path');
+import fs from 'node:fs';
+import path from 'node:path';
 
 // Corruption rule: a corrupt file must never wipe the shop's data.
 // If the file cannot be parsed we start EMPTY (the API keeps
@@ -107,6 +107,36 @@ class Store {
   recentChanges(limit = 20) {
     return this.changes.slice(-limit).reverse();
   }
+
+  // Low-stock list: everything at or under the threshold, emptiest
+  // first — the owner checks it on Monday, not when a customer is
+  // standing at the counter. The threshold is the caller's choice
+  // (the shop reorders mugs at 5 and tea towels at 10); the store
+  // does not pick a number for the business. Ties break by name so
+  // the list is stable between calls.
+  lowStock(threshold = 5) {
+    return this.items
+      .filter((item) => item.quantity <= threshold)
+      .map((item) => ({ ...item }))
+      .sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name));
+  }
+
+  // Stock value: what the shelf is worth, in one number. The total
+  // is quantity × price per line, summed; rounding to cents, because
+  // a float sum of prices (24.99 × 3) is not a money figure until it
+  // is rounded. A deleted line is gone from the value the moment it
+  // is deleted — the value is derived from the items, never stored.
+  stockValue() {
+    const total = this.items.reduce(
+      (sum, item) => sum + item.quantity * item.priceAud,
+      0,
+    );
+    return {
+      totalValueAud: Math.round(total * 100) / 100,
+      itemCount: this.items.length,
+      totalUnits: this.items.reduce((sum, item) => sum + item.quantity, 0),
+    };
+  }
 }
 
-module.exports = { Store };
+export { Store };

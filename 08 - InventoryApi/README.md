@@ -24,6 +24,8 @@ for it.
 |---|---|---|
 |GET|`/items`|List all stock|
 |GET|`/changes`|Change log, newest first|
+|GET|`/low-stock`|What needs reordering, emptiest first — `?threshold=5`|
+|GET|`/summary`|What the shelf is worth: total value, lines, units|
 |POST|`/items`|Add a stock line — body { name, quantity, priceAud }|
 |PATCH|`/items/:id`|Adjust quantity by delta — body { delta }|
 |DELETE|`/items/:id`|Remove a stock line|
@@ -33,7 +35,7 @@ so the client can fix the request instead of guessing what was
 wrong. Stock never goes below zero: a change that would take it
 negative is a 422 `STOCK_UNDERFLOW`, not a silent negative shelf.
 
-## Run it (day 2 — JSON file persistence)
+## Run it (day 3 — low-stock + stock value)
 
 ```bash
 cd "08 - InventoryApi"
@@ -46,20 +48,34 @@ curl -X POST http://localhost:3000/items -H "Content-Type: application/json" -d 
 curl http://localhost:3000/changes
 ```
 
+```bash
+curl http://localhost:3000/low-stock
+curl "http://localhost:3000/low-stock?threshold=1"
+curl http://localhost:3000/summary
+```
+
 ## Build plan
 
 1. **Routes + in-memory store (done 2026-11-30):** products list
    and detail, create with validation, stock adjust with reason
    and underflow guard, low-stock list. Tests: `npm test`.
 2. **Persistence:** JSON file store with atomic writes, same shape    as the BookingApi case — stock survives a restart. ✅ Done 2026-12-01 (commit 2 of 5).
-3. **Validation at the boundary:** move the checks into
-   `src/validate.js`, unknown-field rejection, real stock rules.
-4. **Auth + tests:** API key for stock changes (reads stay public),
-   `node:test` suite for the whole flow.
+3. **Low-stock alerts + stock-value summary (done 2026-12-02):**
+   `GET /low-stock` (emptiest first, `?threshold=`, default 5) and
+   `GET /summary` (total value, lines, units), both derived from
+   the store. Tests: 16 `node --test` (11 existing + 5 new). Also
+   fixed in this commit: `package.json` declared `"type": "module"`
+   while the code used `require()`, so `npm start` and `npm test`
+   failed on main — server, store and tests are now ESM, the same
+   shape as the BookingApi case.
+4. **Validation at the boundary + API key auth:** move the checks
+   into `src/validate.js`, unknown-field rejection, API key for
+   stock changes (reads stay public).
 5. **Deploy notes + ship checklist:** env config, backup, then the
    case is finished.
 
 ## What I will add next
 
-- Day 3: low-stock alerts and a stock-value summary.
-  
+- Day 4: validation at the boundary + API key auth (reads stay
+  public).
+

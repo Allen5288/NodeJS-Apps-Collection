@@ -6,12 +6,17 @@
 // longer wipes the stock list. The server never touches the file
 // directly — every mutation goes through the store, which saves on
 // every change.
+// Low-stock alerts + stock value (commit 3 of 5): GET /low-stock
+// (emptiest first, ?threshold=) and GET /summary (total value,
+// item count, total units) are derived from the store, so they can
+// never disagree with the list.
 
-const http = require('node:http');
-const path = require('node:path');
-const { Store } = require('./store');
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Store } from './store.js';
 
-const DATA_FILE = path.join(__dirname, '..', 'data', 'inventory.json');
+const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'inventory.json');
 
 function createServer(store = new Store(DATA_FILE)) {
   const server = http.createServer((req, res) => {
@@ -42,6 +47,26 @@ function createServer(store = new Store(DATA_FILE)) {
     // GET /changes — the audit trail, newest first (commit 2).
     if (req.method === 'GET' && url.pathname === '/changes') {
       return send(200, store.recentChanges());
+    }
+
+    // GET /low-stock — what needs reordering, emptiest first.
+    // ?threshold=N, default 5; a threshold below zero is a 400,
+    // because "reorder when stock is below -1" is a request the
+    // caller got wrong, not a list the shop can use.
+    if (req.method === 'GET' && url.pathname === '/low-stock') {
+      const raw = url.searchParams.get('threshold');
+      const threshold = raw === null ? 5 : Number(raw);
+      if (!Number.isInteger(threshold) || threshold < 0) {
+        return send(400, { error: 'threshold must be an integer >= 0' });
+      }
+      return send(200, store.lowStock(threshold));
+    }
+
+    // GET /summary — what the shelf is worth: total value, how many
+    // lines, how many units. Derived from the items on every call,
+    // so it can never go stale.
+    if (req.method === 'GET' && url.pathname === '/summary') {
+      return send(200, store.stockValue());
     }
 
     // POST /items — add a line of stock. Body: { name, quantity, priceAud }.
@@ -105,7 +130,9 @@ function createServer(store = new Store(DATA_FILE)) {
   return server;
 }
 
-if (require.main === module) {
+// ESM has no require.main: run the server only when this file is
+// the entry point (not when the tests import createServer).
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
   const server = createServer();
   server.listen(port, () => {
@@ -113,4 +140,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer };
+export { createServer };
