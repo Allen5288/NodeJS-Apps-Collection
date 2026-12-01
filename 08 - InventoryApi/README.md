@@ -78,3 +78,4 @@ curl http://localhost:3000/summary
 
 - Day 4: validation at the boundary + API key auth (reads stay
   public).
+
