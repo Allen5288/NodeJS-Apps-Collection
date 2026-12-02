@@ -10,15 +10,26 @@
 // (emptiest first, ?threshold=) and GET /summary (total value,
 // item count, total units) are derived from the store, so they can
 // never disagree with the list.
+// Validation + API key auth (commit 4 of 5): the checks moved into
+// src/validate.js (unknown-field rejection, quantity an integer
+// >= 0, name trimmed non-empty, price a finite number >= 0) and
+// the write endpoints need an API key (src/auth.js). Reads stay
+// public — the shelf is shown on the shop's site.
 
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
+import { validateNewItem, validateAdjust } from './validate.js';
+import { apiKeyFromEnv, isValidKey } from './auth.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'inventory.json');
 
-function createServer(store = new Store(DATA_FILE)) {
+function createServer(store = new Store(DATA_FILE), options = {}) {
+  // The key can be injected (the tests pass a known key) or read
+  // from the environment; when neither is set, auth.js supplies
+  // the documented dev default.
+  const apiKey = options.apiKey || apiKeyFromEnv();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const send = (status, body) => {
@@ -38,6 +49,18 @@ function createServer(store = new Store(DATA_FILE)) {
           }
         });
       });
+
+    // Writes need the key in the `x-api-key` header. A missing or
+    // wrong key is 401, and the check runs before the body is read —
+    // there is no point parsing a request that is not authorised.
+    // Reads never call this, so they stay public.
+    const requireAuth = () => {
+      if (!isValidKey(req.headers['x-api-key'], apiKey)) {
+        send(401, { error: 'missing or invalid API key (x-api-key header)' });
+        return false;
+      }
+      return true;
+    };
 
     // GET /items — the whole stock list.
     if (req.method === 'GET' && url.pathname === '/items') {
@@ -71,17 +94,12 @@ function createServer(store = new Store(DATA_FILE)) {
 
     // POST /items — add a line of stock. Body: { name, quantity, priceAud }.
     if (req.method === 'POST' && url.pathname === '/items') {
+      if (!requireAuth()) return;
       return readBody()
         .then((body) => {
-          if (
-            typeof body.name !== 'string' ||
-            body.name.trim() === '' ||
-            !Number.isInteger(body.quantity) ||
-            body.quantity < 0 ||
-            typeof body.priceAud !== 'number' ||
-            body.priceAud < 0
-          ) {
-            return send(400, { error: 'name, quantity (>= 0) and priceAud (>= 0) are required' });
+          const details = validateNewItem(body);
+          if (details.length > 0) {
+            return send(400, { error: 'validation failed', details });
           }
           try {
             return send(201, store.add(body.name.trim(), body.quantity, body.priceAud));
@@ -95,11 +113,13 @@ function createServer(store = new Store(DATA_FILE)) {
     // PATCH /items/:id — adjust stock by a delta (sale or restock).
     const adjustMatch = req.method === 'PATCH' && url.pathname.match(/^\/items\/(\d+)$/);
     if (adjustMatch) {
+      if (!requireAuth()) return;
       const id = Number(adjustMatch[1]);
       return readBody()
         .then((body) => {
-          if (!Number.isInteger(body.delta)) {
-            return send(400, { error: 'delta (integer) is required' });
+          const details = validateAdjust(body);
+          if (details.length > 0) {
+            return send(400, { error: 'validation failed', details });
           }
           try {
             const result = store.adjust(id, body.delta);
@@ -116,6 +136,7 @@ function createServer(store = new Store(DATA_FILE)) {
     // DELETE /items/:id — remove a line of stock.
     const deleteMatch = req.method === 'DELETE' && url.pathname.match(/^\/items\/(\d+)$/);
     if (deleteMatch) {
+      if (!requireAuth()) return;
       const id = Number(deleteMatch[1]);
       try {
         if (!store.remove(id)) return send(404, { error: 'item not found' });
