@@ -12,6 +12,7 @@
 
 const ITEM_FIELDS = ['name', 'quantity', 'priceAud'];
 const ADJUST_FIELDS = ['delta'];
+const WEBHOOK_FIELDS = ['url', 'threshold'];
 
 function isPlainObject(body) {
   return body !== null && typeof body === 'object' && !Array.isArray(body);
@@ -62,4 +63,38 @@ function validateAdjust(body) {
   return details;
 }
 
-export { validateNewItem, validateAdjust };
+// POST /webhooks body: { url, threshold? }.
+// - url: a valid http:// or https:// URL. Anything else cannot be
+//   POSTed to, so it is rejected now, not discovered when the first
+//   low-stock event fires and the delivery fails. An ftp:// URL or
+//   a bare hostname is a caller mistake, not a webhook.
+// - threshold: optional, defaults to 5 in the route; when given it
+//   must be an integer >= 0, the same rule as the ?threshold=
+//   query on GET /low-stock.
+function validateWebhook(body) {
+  const details = [];
+  if (!isPlainObject(body)) return ['body must be a JSON object'];
+  for (const field of unknownFields(body, WEBHOOK_FIELDS)) {
+    details.push(`unknown field: ${field}`);
+  }
+  if (typeof body.url !== 'string' || body.url.trim() === '') {
+    details.push('url must be a non-empty string');
+  } else {
+    try {
+      const parsed = new URL(body.url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        details.push('url must use http:// or https://');
+      }
+    } catch {
+      details.push('url must be a valid URL');
+    }
+  }
+  if (body.threshold !== undefined) {
+    if (!Number.isInteger(body.threshold) || body.threshold < 0) {
+      details.push('threshold must be an integer >= 0');
+    }
+  }
+  return details;
+}
+
+export { validateNewItem, validateAdjust, validateWebhook };

@@ -7,6 +7,11 @@
 // on it — so the persistence can be tested without the server, and
 // the file format can change later (SQLite, a hosted DB) without
 // touching a route.
+// Webhooks (commit 5 of 5): registered webhook URLs live in the same
+// file, next to the items, so a restart does not lose the supplier
+// notification the owner set up. Each webhook carries its own
+// threshold and its last delivery outcome, so the owner can see
+// whether the supplier actually got the last message.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +26,7 @@ class Store {
     this.filePath = filePath;
     this.items = [];
     this.changes = [];
+    this.webhooks = [];
     this.corrupt = false;
     this.load();
   }
@@ -31,17 +37,22 @@ class Store {
       const data = JSON.parse(raw);
       this.items = Array.isArray(data.items) ? data.items : [];
       this.changes = Array.isArray(data.changes) ? data.changes : [];
+      // Files written before webhooks existed (commits 2–4) have no
+      // webhooks key — they load as an empty list, not an error.
+      this.webhooks = Array.isArray(data.webhooks) ? data.webhooks : [];
     } catch (err) {
       if (err.code === 'ENOENT') {
         // First run: no file yet. Nothing to load, nothing corrupt.
         this.items = [];
         this.changes = [];
+        this.webhooks = [];
         return;
       }
       if (err instanceof SyntaxError) {
         this.corrupt = true;
         this.items = [];
         this.changes = [];
+        this.webhooks = [];
         return;
       }
       throw err;
@@ -61,7 +72,11 @@ class Store {
     // new one, never a half-written file — which is exactly the
     // corruption this class guards against.
     const tmp = `${this.filePath}.tmp`;
-    const data = JSON.stringify({ items: this.items, changes: this.changes }, null, 2);
+    const data = JSON.stringify(
+      { items: this.items, changes: this.changes, webhooks: this.webhooks },
+      null,
+      2,
+    );
     fs.writeFileSync(tmp, data, 'utf8');
     fs.renameSync(tmp, this.filePath);
   }
@@ -136,6 +151,51 @@ class Store {
       itemCount: this.items.length,
       totalUnits: this.items.reduce((sum, item) => sum + item.quantity, 0),
     };
+  }
+
+  // --- Webhooks (commit 5 of 5) -----------------------------------------
+  // A webhook is { id, url, threshold, createdAt, lastDelivery }.
+  // lastDelivery is null until the first fire, then { at, ok,
+  // status, error } — the owner can see whether the supplier got
+  // the last message without asking the supplier. Delivery records
+  // are written through the same save() as the items, so they
+  // survive a restart too.
+
+  nextWebhookId() {
+    return this.webhooks.reduce((max, hook) => Math.max(max, hook.id), 0) + 1;
+  }
+
+  listWebhooks() {
+    return this.webhooks.map((hook) => ({ ...hook }));
+  }
+
+  addWebhook(url, threshold) {
+    const webhook = {
+      id: this.nextWebhookId(),
+      url,
+      threshold,
+      createdAt: new Date().toISOString(),
+      lastDelivery: null,
+    };
+    this.webhooks.push(webhook);
+    this.save();
+    return { ...webhook };
+  }
+
+  removeWebhook(id) {
+    const index = this.webhooks.findIndex((hook) => hook.id === id);
+    if (index === -1) return false;
+    this.webhooks.splice(index, 1);
+    this.save();
+    return true;
+  }
+
+  recordDelivery(id, delivery) {
+    const webhook = this.webhooks.find((hook) => hook.id === id);
+    if (!webhook) return false;
+    webhook.lastDelivery = { ...delivery };
+    this.save();
+    return true;
   }
 }
 

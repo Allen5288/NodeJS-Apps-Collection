@@ -20,6 +20,11 @@ for it.
 - Writes need a key: only the shop's own tools can change stock;
   the public read endpoints stay open so the shelf can be shown
   on the shop's site.
+- Low-stock webhook: the supplier hears the moment an item drops
+  below its reorder level, instead of at Monday's manual check —
+  one message per crossing, with the whole low-stock list in it.
+- CSV export: the whole shelf as a spreadsheet for Monday's
+  reorder, one click, always matching the live list.
 
 ## Endpoints
 
@@ -29,6 +34,10 @@ for it.
 |GET|`/changes`|Change log, newest first|Public|
 |GET|`/low-stock`|What needs reordering, emptiest first — `?threshold=5`|Public|
 |GET|`/summary`|What the shelf is worth: total value, lines, units|Public|
+|GET|`/export.csv`|The shelf as a CSV download (`inventory.csv`)|Public|
+|GET|`/webhooks`|Registered low-stock webhooks, with last delivery|Public|
+|POST|`/webhooks`|Register a webhook — body { url, threshold? }|API key|
+|DELETE|`/webhooks/:id`|Stop notifying a supplier|API key|
 |POST|`/items`|Add a stock line — body { name, quantity, priceAud }|API key|
 |PATCH|`/items/:id`|Adjust quantity by delta — body { delta }|API key|
 |DELETE|`/items/:id`|Remove a stock line|API key|
@@ -46,7 +55,46 @@ that would take it negative is a 409 `insufficient-stock`, not a
 silent negative shelf. (An earlier draft of this README said 422
 `STOCK_UNDERFLOW` — the server has always returned 409; fixed here.)
 
-## Run it (day 4 — validation + API key auth)
+A webhook fires only when an item *crosses* its threshold — above
+it before the sale, at or under it after — so the supplier gets
+one message per crossing, not one per mug sold. The payload is
+`{ event: "low-stock", threshold, items: [...] }` with the full
+low-stock list at that threshold, so one message is the whole
+reorder. Each webhook keeps its own threshold (default 5) and its
+last delivery (`ok`, HTTP status, or the error), so the owner can
+see whether the supplier got the last message. A failed delivery
+never fails the sale that caused it: the PATCH already returned
+200, and the failure is recorded on the webhook. Webhooks live in
+`data/inventory.json` next to the items, so they survive a restart.
+
+## Run it (day 5 — low-stock webhook + CSV export, case finished)
+
+```bash
+cd "08 - InventoryApi"
+node src/server.js            # -> http://127.0.0.1:3000
+```
+
+```bash
+curl http://localhost:3000/items
+curl -X POST http://localhost:3000/items -H "Content-Type: application/json" -H "x-api-key: dev-key-change-me" -d '{"name": "Stoneware Mug", "quantity": 12, "priceAud": 24}'
+curl http://localhost:3000/changes
+```
+
+```bash
+curl http://localhost:3000/low-stock
+curl "http://localhost:3000/low-stock?threshold=1"
+curl http://localhost:3000/summary
+curl http://localhost:3000/export.csv
+```
+
+```bash
+# Point the supplier at a test receiver first, then watch it fire:
+curl -X POST http://localhost:3000/webhooks -H "Content-Type: application/json" -H "x-api-key: dev-key-change-me" -d '{"url": "https://supplier.example.com/hook", "threshold": 5}'
+curl http://localhost:3000/webhooks
+# Sell the mugs down past 5 and the webhook fires once, with the
+# low-stock list in the payload; GET /webhooks shows lastDelivery.
+curl -X PATCH http://localhost:3000/items/1 -H "Content-Type: application/json" -H "x-api-key: dev-key-change-me" -d '{"delta": -8}'
+```
 
 ```bash
 cd "08 - InventoryApi"
@@ -93,12 +141,20 @@ only for local development.
    (16 existing + 8 new). Also fixed in this commit: the README
    said a below-zero sale was a 422 `STOCK_UNDERFLOW` — the server
    has always returned 409 `insufficient-stock`.
-5. **Low-stock webhook / export:** POST the low-stock list to a
-   supplier webhook (or export it as CSV) so Monday's reorder is
-   one click, then the case is finished.
+5. **Low-stock webhook / export (done 2026-12-04):** `POST
+   /webhooks` registers a supplier URL (own threshold, default 5,
+   stored in `data/inventory.json`), fired once when an item
+   crosses its threshold — never on every sale, never twice for
+   the same crossing — with the full low-stock list in the payload
+   and the delivery outcome recorded on the webhook; `GET
+   /export.csv` downloads the shelf as a spreadsheet (header +
+   one row per item, names with commas quoted). `GET /webhooks`
+   and `DELETE /webhooks/:id` round it out. Tests: 35 `node
+   --test` (24 existing + 11 new). CASE FINISHED — the API does
+   its whole job end to end: list, persist, audit, validate,
+   authorise, alert, export.
 
 ## What I will add next
 
-- Day 5: low-stock webhook / export — POST the low-stock list to a
-  supplier webhook (or export it as CSV) so Monday's reorder is one
-  click, then the case is finished.
+- The case is finished. The next case in this repo starts fresh —
+  a new folder, a new small product for a real user.
