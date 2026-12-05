@@ -19,13 +19,20 @@ in the van.
   wait.
 - Tasks survive a restart: jobs live in `data/tasks.json`, so
   the list is still there after the laptop reboots.
+- The morning list reads in the right order: soonest due first,
+  no deadline last, and on the same day the high-priority job
+  above the low one — so the trader sees what to do first
+  without re-sorting in their head.
+- Writes that really reach disk: every save is fsynced before
+  the atomic rename, so a power cut after a job is added does
+  not lose it.
 
 ## Endpoints
 
 | Method | Path | What it does |
 |---|---|---|
 |GET|`/health`|Liveness check — `{ "status": "ok" }`|
-|GET|`/tasks`|List all tasks|
+|GET|`/tasks`|List tasks, sorted by due date (no deadline last), then priority high first, then id. Filter with `?status=` (`todo`, `doing`, `done`) and/or `?priority=` (`low`, `medium`, `high`) — an invalid filter value is a 400 naming the bad value and the allowed values|
 |GET|`/tasks/:id`|One task, or 404 when the id is unknown|
 |POST|`/tasks`|Add a task — body { title, dueDate?, priority?, status? }|
 
@@ -38,7 +45,7 @@ API does not know is a 422, not a silent ignore — silently
 dropping a field the client thought it sent (say, a due date
 for a job) is how jobs lose their deadline.
 
-## Run it (day 1 — scaffold + tasks CRUD + JSON store)
+## Run it (day 2 — persistence polish + filters)
 
 ```bash
 cd "09 - TaskApi"
@@ -50,12 +57,13 @@ curl http://localhost:3001/health
 curl -X POST http://localhost:3001/tasks -H "Content-Type: application/json" \
   -d '{"title": "Replace switchboard", "dueDate": "2026-12-09", "priority": "high"}'
 curl http://localhost:3001/tasks
+curl "http://localhost:3001/tasks?status=todo&priority=high"
 curl http://localhost:3001/tasks/1
 ```
 
 ```bash
 cd "09 - TaskApi"
-node --test                    # 16 tests
+node --test                    # 26 tests
 ```
 
 Node's built-in `http` module only (no framework, no Express),
@@ -69,8 +77,13 @@ task list is the trader's own data, not part of the repo.
    corrupt-file guard — same pattern as the InventoryApi case),
    `src/validate.js` (title, due date, priority, status,
    unknown-field rejection). Tests: 16 `node --test`.
-2. **Persistence polish + filters:** `?status=` and
-   `?priority=` on `GET /tasks`, tasks sorted by due date.
+2. **Persistence polish + filters (done 2026-12-06):**
+   `?status=` and `?priority=` on `GET /tasks`, tasks sorted
+   by due date (no deadline last), then priority high first,
+   then id; `src/store.js` `save()` now fsyncs the temp file
+   before the atomic rename, so a crash after the rename cannot
+   lose the write. Tests: 16 + 10 new filter/sort tests = 26
+   `node --test`.
 3. **Status transitions + overdue list:** `PATCH /tasks/:id`
    (status only, `todo` → `doing` → `done`, no going
    backwards), `GET /overdue`.
@@ -83,8 +96,6 @@ task list is the trader's own data, not part of the repo.
 
 ## Not yet
 
-- No filtering on `GET /tasks` — every call returns the whole
-  list (day 2).
 - No way to change a task after creating it — no PATCH, no
   DELETE (day 3).
 - No overdue list (day 3).
