@@ -65,4 +65,7 @@ function validateNewTask(body) {
   return details;
 }
 
-export { validateNewTask };
+// Exported so the server can validate the GET /tasks query
+// filters against the same lists — one source of truth, so a
+// status the validator accepts is never one the filter rejects.
+export { validateNewTask, PRIORITIES, STATUSES };

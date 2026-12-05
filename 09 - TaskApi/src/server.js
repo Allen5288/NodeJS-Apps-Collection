@@ -13,7 +13,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewTask } from './validate.js';
+import { validateNewTask, PRIORITIES, STATUSES } from './validate.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'tasks.json');
 
@@ -43,9 +43,26 @@ function createServer(store = new Store(DATA_FILE)) {
       return send(200, { status: 'ok' });
     }
 
-    // GET /tasks — the whole job list.
+    // GET /tasks — the job list, sorted by due date (no deadline
+    // last), then priority high first, then id. ?status= and
+    // ?priority= filter by exact match against the same lists the
+    // validator uses; an invalid filter value is a 400 naming the
+    // bad value and what is allowed, so the client can fix the
+    // query instead of getting a silently empty list.
     if (req.method === 'GET' && url.pathname === '/tasks') {
-      return send(200, store.list());
+      const status = url.searchParams.get('status') ?? undefined;
+      const priority = url.searchParams.get('priority') ?? undefined;
+      if (status !== undefined && !STATUSES.includes(status)) {
+        return send(400, {
+          error: `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
+        });
+      }
+      if (priority !== undefined && !PRIORITIES.includes(priority)) {
+        return send(400, {
+          error: `invalid priority: ${priority} (must be one of: ${PRIORITIES.join(', ')})`,
+        });
+      }
+      return send(200, store.list({ status, priority }));
     }
 
     // GET /tasks/:id — one job, or 404 when the id is unknown.
