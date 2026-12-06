@@ -5,9 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { createShowcaseServer } from "../server.js";
 
-function startTestServer() {
+function startTestServer(overrides = {}) {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nodejs-showcase-test-"));
-  const server = createShowcaseServer({ dataRoot, rateLimitMax: 500 });
+  const server = createShowcaseServer({
+    dataRoot,
+    rateLimitMax: 500,
+    writeRateLimitMax: 500,
+    globalRateLimitMax: 1000,
+    ...overrides,
+  });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
@@ -161,6 +167,60 @@ test("Movies, Products, and Safe Error Demo endpoints", async () => {
     const errBody = await errRes.json();
     assert.equal(errBody.code, "INTERNAL_ERROR");
     assert.ok(errBody.correlationId);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("Security guardrails: SSRF block, 413 payload limit, rightmost-XFF rate limit, headers, and safe image URLs", async () => {
+  const ctx = await startTestServer({ rateLimitMax: 3, writeRateLimitMax: 3, globalRateLimitMax: 50 });
+  try {
+    // Security headers on /health (and /health exempt from rate limit)
+    for (let i = 0; i < 4; i += 1) {
+      const h = await fetch(`${ctx.baseUrl}/health`);
+      assert.equal(h.status, 200);
+      assert.equal(h.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(h.headers.get("x-frame-options"), "DENY");
+    }
+
+    // SSRF guard blocks outbound webhook creation even with valid key
+    const wh = await fetch(`${ctx.baseUrl}/inventory/webhooks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": "showcase-demo-key" },
+      body: JSON.stringify({ url: "http://169.254.169.254/latest/meta-data/" }),
+    });
+    assert.equal(wh.status, 403);
+    const whBody = await wh.json();
+    assert.equal(whBody.code, "SHOWCASE_DISABLED");
+
+    // Reject javascript: image URL on product create
+    const badImg = await fetch(`${ctx.baseUrl}/api/products`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Test", price: 10, image: "javascript:alert(1)" }),
+    });
+    assert.equal(badImg.status, 400);
+
+    // Oversized body (> 32 KB) -> 413
+    const bigRes = await fetch(`${ctx.baseUrl}/movies`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "x".repeat(40_000) }),
+    });
+    assert.equal(bigRes.status, 413);
+
+    // Rotating leftmost XFF still hits per-IP rate limit on 198.51.100.7
+    for (let i = 0; i < 3; i += 1) {
+      const ok = await fetch(`${ctx.baseUrl}/movies`, {
+        headers: { "X-Forwarded-For": `1.1.1.${i}, 198.51.100.7` },
+      });
+      assert.equal(ok.status, 200);
+    }
+    const blocked = await fetch(`${ctx.baseUrl}/movies`, {
+      headers: { "X-Forwarded-For": "9.9.9.9, 198.51.100.7" },
+    });
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("retry-after"), "60");
   } finally {
     await ctx.close();
   }

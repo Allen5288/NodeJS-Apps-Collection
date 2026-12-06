@@ -24,10 +24,20 @@ function createServer(store = new Store(DATA_FILE)) {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
+    const MAX_BODY_BYTES = 64 * 1024;
     const readBody = () =>
       new Promise((resolve, reject) => {
         let raw = '';
-        req.on('data', (chunk) => (raw += chunk));
+        let bytes = 0;
+        req.on('data', (chunk) => {
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > MAX_BODY_BYTES) {
+            req.destroy();
+            reject(new Error('body-too-large'));
+            return;
+          }
+          raw += chunk;
+        });
         req.on('end', () => {
           if (!raw) return resolve({});
           try {
@@ -36,6 +46,7 @@ function createServer(store = new Store(DATA_FILE)) {
             reject(new Error('invalid-json'));
           }
         });
+        req.on('error', reject);
       });
 
     // GET /health — the liveness check.
