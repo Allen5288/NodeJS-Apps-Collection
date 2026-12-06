@@ -65,7 +65,34 @@ function validateNewTask(body) {
   return details;
 }
 
+// PATCH /tasks/:id body: { status } — status only, nothing else.
+// A status change is a deliberate step in the job's life, not a
+// general edit: the title and due date stay as created (day 3
+// has no edit endpoint), so a body with any other field is a 422
+// rather than a silent ignore, same strictness as POST.
+// - status: required, must be todo, doing or done. Whether the
+//   move is legal from the task's current status is the state
+//   machine's job (src/transitions.js), not this validator's —
+//   an illegal move is a 409, not a 422, because the body itself
+//   is well-formed.
+// A task can never move to done with an empty title: titles are
+// validated non-empty at creation and there is no endpoint that
+// edits a title, so no empty title can exist to be moved.
+function validateStatusChange(body) {
+  const details = [];
+  if (!isPlainObject(body)) return ['body must be a JSON object'];
+  for (const field of unknownFields(body, ['status'])) {
+    details.push(`unknown field: ${field}`);
+  }
+  if (body.status === undefined) {
+    details.push('status is required');
+  } else if (!STATUSES.includes(body.status)) {
+    details.push('status must be one of: todo, doing, done');
+  }
+  return details;
+}
+
 // Exported so the server can validate the GET /tasks query
 // filters against the same lists — one source of truth, so a
 // status the validator accepts is never one the filter rejects.
-export { validateNewTask, PRIORITIES, STATUSES };
+export { validateNewTask, validateStatusChange, PRIORITIES, STATUSES };

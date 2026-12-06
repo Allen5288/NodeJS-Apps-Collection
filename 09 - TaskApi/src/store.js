@@ -9,6 +9,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  allowedNext,
+  canTransition,
+  isOverdue,
+  todayString,
+  withOverdue,
+} from './transitions.js';
 
 // Corruption rule: a corrupt file must never wipe the trader's
 // data. If the file cannot be parsed we start EMPTY (the API keeps
@@ -77,20 +84,27 @@ class Store {
   }
 
   // List tasks, optionally filtered by exact status and/or
-  // priority, in the order the trader reads them: due date
-  // ascending with no deadline last, then priority high before
-  // medium before low, then id ascending. list() with no args
-  // returns every task in that order.
+  // priority and/or overdue, in the order the trader reads them:
+  // due date ascending with no deadline last, then priority high
+  // before medium before low, then id ascending. list() with no
+  // args returns every task in that order.
+  // Every returned task carries the derived overdue fields
+  // (overdue, daysOverdue) from src/transitions.js, computed
+  // against today's date — overdue is a read-time fact, never a
+  // stored flag, so a job due yesterday is overdue this morning
+  // with no write. `today` is an optional YYYY-MM-DD override
+  // for tests; callers that omit it get the real today.
   // Sorting happens here, at list time — add() appends in
   // creation order, so the stored file stays a plain append log
   // and the read order is a presentation choice, not storage.
   list(filters = {}) {
-    const { status, priority } = filters;
+    const { status, priority, overdue, today = todayString() } = filters;
     const priorityRank = { high: 0, medium: 1, low: 2 };
     return this.tasks
       .filter((task) => (status === undefined || task.status === status))
       .filter((task) => (priority === undefined || task.priority === priority))
-      .map((task) => ({ ...task }))
+      .filter((task) => (overdue === undefined || isOverdue(task, today) === overdue))
+      .map((task) => withOverdue(task, today))
       .sort((a, b) => {
         // Due date ascending, tasks with no deadline last.
         // Due dates are validated YYYY-MM-DD, so plain string
@@ -109,7 +123,38 @@ class Store {
 
   get(id) {
     const task = this.tasks.find((row) => row.id === id);
-    return task ? { ...task } : null;
+    return task ? withOverdue(task) : null;
+  }
+
+  // Move a task to a new status through the state machine
+  // (src/transitions.js). Legal moves: todo -> doing -> done,
+  // plus done -> todo to reopen a job the customer rings back
+  // about. Anything else — skipping a step, going backwards,
+  // or staying put — throws an error with statusCode 409 and a
+  // message naming the allowed next states, so the server can
+  // report it and the client can fix the request. An unknown id
+  // throws a 404 error instead. A successful move updates
+  // updatedAt and persists, like every other mutation.
+  transition(id, nextStatus) {
+    const task = this.tasks.find((row) => row.id === id);
+    if (!task) {
+      const err = new Error('task not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (!canTransition(task.status, nextStatus)) {
+      const allowed = allowedNext(task.status);
+      const err = new Error(
+        `cannot move task from "${task.status}" to "${nextStatus}" — ` +
+          `allowed next status: ${allowed.length > 0 ? allowed.join(', ') : 'none'}`,
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+    task.status = nextStatus;
+    task.updatedAt = new Date().toISOString();
+    this.save();
+    return withOverdue(task);
   }
 
   add({ title, dueDate, priority, status }) {
@@ -125,7 +170,7 @@ class Store {
     };
     this.tasks.push(task);
     this.save();
-    return { ...task };
+    return withOverdue(task);
   }
 }
 
