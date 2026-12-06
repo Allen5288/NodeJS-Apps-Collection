@@ -1,5 +1,7 @@
 # NodeJS-Apps-Collection
 
+> **Live Interactive Showcase:** [allen5288.github.io/NodeJS-Apps-Collection](https://allen5288.github.io/NodeJS-Apps-Collection/) · **Main Portfolio:** [allen5288.github.io](https://allen5288.github.io/) · **Cloud Run Gateway:** [`showcase-backend/`](./showcase-backend/)
+
 This repository contains a collection of backend projects implemented with Node.js and various frameworks. Each project resides in its own directory and demonstrates different backend development concepts, patterns, and technologies.
 
 ## Projects
@@ -28,6 +30,30 @@ This is also a typical structure for MERN
 A robust backend system demonstrating MySQL integration with user and product management, including advanced features like pagination, search, and stock management.
 
 **Tech Stack:** Express.js, MySQL, Joi Validation, Connection Pooling, Docker Support
+
+### 5. [Product Management API with PostgreSQL](./05%20-%20ProductManageWithPostgres/README.md)
+
+RESTful product CRUD API with PostgreSQL, Helmet, Morgan, and CORS.
+
+### 6. [Enterprise Serverless Application](./06%20-%20ServerlessFramworkExApp/README.md)
+
+Layered TypeScript clean-architecture serverless app on AWS Lambda + DynamoDB + SQS/SNS.
+
+### 7. [BookingApi](./07%20-%20BookingApi/README.md)
+
+Zero-dependency `node:http` appointment booking API for a Sydney salon / clinic — free slots, JSON persistence, `x-api-key` auth, and unified safe error responses (`code`, `message`, `correlationId`).
+
+### 8. [InventoryApi](./08%20-%20InventoryApi/README.md)
+
+Stock ledger for Ponds & Pine homewares with audit trail, low-stock threshold alerts, webhook notifications, and live `/export.csv` download.
+
+### 9. [TaskApi](./09%20-%20TaskApi/README.md)
+
+Sole-trader electrician job list with strict `YYYY-MM-DD` calendar validation, priority sorting, and durable `fsync` atomic saves.
+
+### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
+
+Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, and `09 - TaskApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
 
 <!-- Additional projects will be added here as the collection grows -->
 

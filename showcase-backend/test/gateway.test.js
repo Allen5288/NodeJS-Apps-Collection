@@ -1,0 +1,167 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createShowcaseServer } from "../server.js";
+
+function startTestServer() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nodejs-showcase-test-"));
+  const server = createShowcaseServer({ dataRoot, rateLimitMax: 500 });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        close: () =>
+          new Promise((res) => {
+            server.close(() => {
+              fs.rmSync(dataRoot, { recursive: true, force: true });
+              res();
+            });
+          }),
+      });
+    });
+  });
+}
+
+test("GET /health, /api/meta, and CORS preflight", async () => {
+  const ctx = await startTestServer();
+  try {
+    const pre = await fetch(`${ctx.baseUrl}/booking/services`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://allen5288.github.io" },
+    });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get("access-control-allow-origin"), "https://allen5288.github.io");
+
+    const health = await fetch(`${ctx.baseUrl}/health`, {
+      headers: { Origin: "https://allen5288.github.io" },
+    });
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get("access-control-allow-origin"), "https://allen5288.github.io");
+    const body = await health.json();
+    assert.equal(body.status, "ok");
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    assert.ok(meta.demoApiKey);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("Mounted 07 BookingApi supports slots + booking flow with CORS headers", async () => {
+  const ctx = await startTestServer();
+  try {
+    const svcRes = await fetch(`${ctx.baseUrl}/booking/services`, {
+      headers: { Origin: "https://allen5288.github.io" },
+    });
+    assert.equal(svcRes.status, 200);
+    assert.equal(svcRes.headers.get("access-control-allow-origin"), "https://allen5288.github.io");
+    const { services } = await svcRes.json();
+    assert.ok(services.length >= 3);
+
+    const date = "2026-12-20";
+    const slotsBefore = await (await fetch(`${ctx.baseUrl}/booking/slots?service=haircut&date=${date}`)).json();
+    assert.ok(slotsBefore.slots.includes("09:00"));
+
+    const bookRes = await fetch(`${ctx.baseUrl}/booking/bookings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serviceId: "haircut",
+        date,
+        time: "09:00",
+        customerName: "Test Client",
+        phone: "0411111222",
+      }),
+    });
+    assert.equal(bookRes.status, 201);
+
+    const slotsAfter = await (await fetch(`${ctx.baseUrl}/booking/slots?service=haircut&date=${date}`)).json();
+    assert.equal(slotsAfter.slots.includes("09:00"), false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("Mounted 08 InventoryApi serves items, CSV export, and authenticated adjust", async () => {
+  const ctx = await startTestServer();
+  try {
+    const itemsRes = await fetch(`${ctx.baseUrl}/inventory/items`);
+    assert.equal(itemsRes.status, 200);
+    const itemsBody = await itemsRes.json();
+    assert.ok(Array.isArray(itemsBody) && itemsBody.length >= 3);
+
+    const csvRes = await fetch(`${ctx.baseUrl}/inventory/export.csv`);
+    assert.equal(csvRes.status, 200);
+    const csv = await csvRes.text();
+    assert.match(csv, /Stoneware Mug/);
+
+    const unauth = await fetch(`${ctx.baseUrl}/inventory/items/1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delta: -1 }),
+    });
+    assert.equal(unauth.status, 401);
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const okPatch = await fetch(`${ctx.baseUrl}/inventory/items/1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
+      body: JSON.stringify({ delta: -1 }),
+    });
+    assert.equal(okPatch.status, 200);
+    const updated = await okPatch.json();
+    assert.equal(updated.quantity, 13);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("Mounted 09 TaskApi lists seeded tasks and validates new task", async () => {
+  const ctx = await startTestServer();
+  try {
+    const listRes = await fetch(`${ctx.baseUrl}/tasks/tasks`);
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.json();
+    assert.ok(Array.isArray(listBody) && listBody.length >= 3);
+
+    const badRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Bad date job", dueDate: "2026-02-30", priority: "high" }),
+    });
+    assert.equal(badRes.status, 422);
+
+    const goodRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Test switchboard job", dueDate: "2026-12-22", priority: "high" }),
+    });
+    assert.equal(goodRes.status, 201);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("Movies, Products, and Safe Error Demo endpoints", async () => {
+  const ctx = await startTestServer();
+  try {
+    const moviesRes = await fetch(`${ctx.baseUrl}/movies`);
+    assert.equal(moviesRes.status, 200);
+
+    const prodsRes = await fetch(`${ctx.baseUrl}/api/products`);
+    assert.equal(prodsRes.status, 200);
+    const prods = await prodsRes.json();
+    assert.equal(prods.success, true);
+
+    const errRes = await fetch(`${ctx.baseUrl}/best-practices/error-demo?type=internal`);
+    assert.equal(errRes.status, 500);
+    const errBody = await errRes.json();
+    assert.equal(errBody.code, "INTERNAL_ERROR");
+    assert.ok(errBody.correlationId);
+  } finally {
+    await ctx.close();
+  }
+});

@@ -1,0 +1,14 @@
+{
+  "name": "nodejs-apps-showcase-gateway",
+  "version": "1.0.0",
+  "description": "Zero-dependency unified Cloud Run showcase gateway mounting BookingApi, InventoryApi, TaskApi, and sandbox APIs for NodeJS-Apps-Collection.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/gateway.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
