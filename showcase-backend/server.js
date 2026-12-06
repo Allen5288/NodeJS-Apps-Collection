@@ -12,7 +12,12 @@ import { Store as TaskStore } from "../09 - TaskApi/src/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_KEY = process.env.SHOWCASE_API_KEY || "showcase-demo-key";
-const MAX_SANDBOX_RECORDS = 100;
+const MAX_SANDBOX_RECORDS = 50;
+const MAX_REVIEWS_PER_MOVIE = 25;
+const MAX_BODY_BYTES = 32 * 1024;
+const MAX_IP_BUCKETS = 2000;
+const DEFAULT_PRODUCT_IMAGE =
+  "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=640&q=80";
 
 function getAllowedOrigins() {
   const raw = process.env.ALLOWED_ORIGINS || "https://allen5288.github.io";
@@ -20,6 +25,40 @@ function getAllowedOrigins() {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function getClientIp(req) {
+  const rawXff = req.headers["x-forwarded-for"];
+  const xff = Array.isArray(rawXff) ? rawXff.join(",") : String(rawXff || "");
+  if (xff.trim()) {
+    const parts = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      // Google Front End appends the real external client IP last.
+      return parts[parts.length - 1];
+    }
+  }
+  return req.socket?.remoteAddress || "local";
+}
+
+function isSafeImageUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function clampStr(val, maxLen) {
+  return String(val || "")
+    .trim()
+    .slice(0, maxLen);
 }
 
 function applyCors(req, res) {
@@ -38,6 +77,10 @@ function applyCors(req, res) {
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key");
   res.setHeader("Access-Control-Max-Age", "3600");
   res.setHeader("Vary", "Origin");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "no-store");
 }
 
 function sendJson(res, status, body) {
@@ -48,11 +91,21 @@ function sendJson(res, status, body) {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = "";
+    let bytes = 0;
+    let aborted = false;
     req.on("data", (chunk) => {
+      if (aborted) return;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > MAX_BODY_BYTES) {
+        aborted = true;
+        req.destroy();
+        reject(new Error("payload-too-large"));
+        return;
+      }
       raw += chunk;
-      if (raw.length > 1e6) req.destroy();
     });
     req.on("end", () => {
+      if (aborted) return;
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
@@ -60,7 +113,9 @@ function readJsonBody(req) {
         reject(new Error("invalid-json"));
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!aborted) reject(err);
+    });
   });
 }
 
@@ -115,7 +170,9 @@ function seedSubStores(dataRoot) {
 
 export function createShowcaseServer(options = {}) {
   const dataRoot = options.dataRoot || process.env.SHOWCASE_DATA_DIR || "/tmp/nodejs-showcase-data";
-  const rateLimitMax = options.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX || 120);
+  const rateLimitMax = options.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX || 60);
+  const writeRateLimitMax = options.writeRateLimitMax ?? Number(process.env.WRITE_RATE_LIMIT_MAX || 20);
+  const globalRateLimitMax = options.globalRateLimitMax ?? Number(process.env.GLOBAL_RATE_LIMIT_MAX || 240);
 
   // Set BOOKING_API_KEY only if provided or use showcase key for BookingApi auth checks
   if (!process.env.BOOKING_API_KEY && options.bookingApiKey !== false) {
@@ -126,6 +183,8 @@ export function createShowcaseServer(options = {}) {
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
   const taskServer = createTaskServer(taskStore);
+
+  let bookingCreates = 0;
 
   // In-memory sandbox collections (capped at MAX_SANDBOX_RECORDS)
   const movies = [
@@ -159,16 +218,40 @@ export function createShowcaseServer(options = {}) {
     { _id: "art-2", title: "Zero-Dependency HTTP APIs", content: "Using node:http + atomic fsync writes for predictable small-business services.", status: "published", author: "Allen Xie" },
   ];
 
-  // Sliding-window per-IP rate limiter
+  // Bounded sliding-window rate limiters (global, per-IP, per-IP write)
   const rateBuckets = new Map();
-  function checkRateLimit(ip) {
+  const writeBuckets = new Map();
+  let globalHits = [];
+
+  function checkBucket(map, key, maxHits, now, windowMs) {
+    let entry = map.get(key);
+    if (!entry) {
+      if (map.size >= MAX_IP_BUCKETS) {
+        const oldestKey = map.keys().next().value;
+        map.delete(oldestKey);
+      }
+      entry = [];
+    } else {
+      entry = entry.filter((t) => now - t < windowMs);
+    }
+    if (entry.length >= maxHits) {
+      map.set(key, entry);
+      return false;
+    }
+    entry.push(now);
+    map.set(key, entry);
+    return true;
+  }
+
+  function checkRateLimit(ip, isWrite) {
     const now = Date.now();
     const windowMs = 60_000;
-    const entry = rateBuckets.get(ip) || [];
-    const recent = entry.filter((t) => now - t < windowMs);
-    recent.push(now);
-    rateBuckets.set(ip, recent);
-    return recent.length <= rateLimitMax;
+    globalHits = globalHits.filter((t) => now - t < windowMs);
+    if (globalHits.length >= globalRateLimitMax) return false;
+    if (!checkBucket(rateBuckets, ip, rateLimitMax, now, windowMs)) return false;
+    if (isWrite && !checkBucket(writeBuckets, ip, writeRateLimitMax, now, windowMs)) return false;
+    globalHits.push(now);
+    return true;
   }
 
   function forwardToSubServer(subServer, prefix, req, res, url) {
@@ -186,20 +269,10 @@ export function createShowcaseServer(options = {}) {
       return;
     }
 
-    const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "local").split(",")[0].trim();
-    if (!checkRateLimit(ip)) {
-      res.setHeader("Retry-After", "60");
-      return sendJson(res, 429, {
-        code: "RATE_LIMITED",
-        message: "Too many requests — please wait before retrying.",
-        correlationId: randomUUID(),
-      });
-    }
-
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     const p = url.pathname;
 
-    // Gateway meta & health
+    // Gateway meta & health (exempt from rate limits for Cloud Run probes)
     if (req.method === "GET" && (p === "/health" || p === "/")) {
       return sendJson(res, 200, {
         status: "ok",
@@ -208,6 +281,29 @@ export function createShowcaseServer(options = {}) {
         revision: process.env.K_REVISION || "dev",
         mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
       });
+    }
+
+    const isWrite = req.method === "POST" || req.method === "PUT" || req.method === "PATCH" || req.method === "DELETE";
+    const ip = getClientIp(req);
+    if (!checkRateLimit(ip, isWrite)) {
+      res.setHeader("Retry-After", "60");
+      return sendJson(res, 429, {
+        code: "RATE_LIMITED",
+        message: "Too many requests — please wait before retrying.",
+        correlationId: randomUUID(),
+      });
+    }
+
+    if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+      const contentLen = Number(req.headers["content-length"] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_BODY_BYTES) {
+        req.resume();
+        return sendJson(res, 413, {
+          code: "PAYLOAD_TOO_LARGE",
+          message: "Request body exceeds 32 KB showcase limit",
+          correlationId: randomUUID(),
+        });
+      }
     }
 
     if (req.method === "GET" && p === "/api/meta") {
@@ -222,12 +318,65 @@ export function createShowcaseServer(options = {}) {
 
     // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi
     if (p === "/booking" || p.startsWith("/booking/")) {
+      const subPath = p.slice("/booking".length) || "/";
+      if (req.method === "POST" && subPath === "/bookings") {
+        if (bookingCreates >= MAX_SANDBOX_RECORDS) {
+          return sendJson(res, 429, {
+            code: "SANDBOX_CAPACITY_REACHED",
+            message: "Booking sandbox capacity reached (50 records)",
+            correlationId: randomUUID(),
+          });
+        }
+        res.on("finish", () => {
+          if (res.statusCode === 201) bookingCreates += 1;
+        });
+      } else if (req.method === "DELETE" && subPath.startsWith("/bookings/")) {
+        res.on("finish", () => {
+          if (res.statusCode === 200 && bookingCreates > 0) bookingCreates -= 1;
+        });
+      }
       return forwardToSubServer(bookingServer, "/booking", req, res, url);
     }
+
     if (p === "/inventory" || p.startsWith("/inventory/")) {
+      const subPath = p.slice("/inventory".length) || "/";
+      // SSRF guard: never allow registering arbitrary outbound webhook URLs in public showcase
+      if ((subPath === "/webhooks" || subPath.startsWith("/webhooks/")) && req.method !== "GET") {
+        return sendJson(res, 403, {
+          code: "SHOWCASE_DISABLED",
+          message: "Outbound webhook registration is disabled in the public showcase to prevent SSRF. Run 08 - InventoryApi locally to test webhooks.",
+          correlationId: randomUUID(),
+        });
+      }
+      if (req.method === "POST" && subPath === "/items" && inventoryStore.items.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Inventory sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
+      if (isWrite) {
+        res.on("finish", () => {
+          if (inventoryStore.changes.length > 100 && !inventoryStore.corrupt) {
+            inventoryStore.changes.splice(0, inventoryStore.changes.length - 100);
+            try {
+              inventoryStore.save();
+            } catch {}
+          }
+        });
+      }
       return forwardToSubServer(inventoryServer, "/inventory", req, res, url);
     }
+
     if (p === "/tasks" || p.startsWith("/tasks/")) {
+      const subPath = p.slice("/tasks".length) || "/";
+      if (req.method === "POST" && subPath === "/tasks" && taskStore.tasks.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Task sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
       return forwardToSubServer(taskServer, "/tasks", req, res, url);
     }
 
@@ -261,21 +410,28 @@ export function createShowcaseServer(options = {}) {
     if (req.method === "POST" && p === "/movies") {
       try {
         const body = await readJsonBody(req);
-        if (!body.title || !String(body.title).trim()) {
+        const title = clampStr(body.title, 120);
+        if (!title) {
           return sendJson(res, 400, { code: "VALIDATION_ERROR", message: "title is required", correlationId: randomUUID() });
         }
         if (movies.length >= MAX_SANDBOX_RECORDS) movies.shift();
+        const types = Array.isArray(body.types) && body.types.length
+          ? body.types.slice(0, 5).map((t) => clampStr(t, 40)).filter(Boolean)
+          : ["Drama"];
         const movie = {
           id: nextMovieId++,
-          title: String(body.title).trim(),
-          description: String(body.description || "Added via live showcase").trim(),
-          types: Array.isArray(body.types) && body.types.length ? body.types : ["Drama"],
+          title,
+          description: clampStr(body.description || "Added via live showcase", 500),
+          types: types.length ? types : ["Drama"],
           averageRating: 0,
           reviews: [],
         };
         movies.push(movie);
         return sendJson(res, 201, { movie });
-      } catch {
+      } catch (err) {
+        if (err.message === "payload-too-large") {
+          return sendJson(res, 413, { code: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 32 KB showcase limit", correlationId: randomUUID() });
+        }
         return sendJson(res, 400, { code: "INVALID_JSON", message: "Invalid JSON body", correlationId: randomUUID() });
       }
     }
@@ -287,14 +443,19 @@ export function createShowcaseServer(options = {}) {
       try {
         const body = await readJsonBody(req);
         const rating = Number(body.rating);
-        if (!body.content || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+        const content = clampStr(body.content, 500);
+        if (!content || !Number.isFinite(rating) || rating < 1 || rating > 5) {
           return sendJson(res, 400, { code: "VALIDATION_ERROR", message: "content and rating (1-5) are required", correlationId: randomUUID() });
         }
-        movie.reviews.push({ id: movie.reviews.length + 1, content: String(body.content).trim(), rating });
+        if (movie.reviews.length >= MAX_REVIEWS_PER_MOVIE) movie.reviews.shift();
+        movie.reviews.push({ id: movie.reviews.length + 1, content, rating });
         const sum = movie.reviews.reduce((acc, r) => acc + r.rating, 0);
         movie.averageRating = Number((sum / movie.reviews.length).toFixed(2));
         return sendJson(res, 201, { movie });
-      } catch {
+      } catch (err) {
+        if (err.message === "payload-too-large") {
+          return sendJson(res, 413, { code: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 32 KB showcase limit", correlationId: randomUUID() });
+        }
         return sendJson(res, 400, { code: "INVALID_JSON", message: "Invalid JSON body", correlationId: randomUUID() });
       }
     }
@@ -305,19 +466,30 @@ export function createShowcaseServer(options = {}) {
       if (req.method === "POST") {
         try {
           const body = await readJsonBody(req);
-          if (!body.name || body.price === undefined) {
+          const name = clampStr(body.name, 120);
+          if (!name || body.price === undefined) {
             return sendJson(res, 400, { success: false, message: "name and price are required" });
+          }
+          let image = DEFAULT_PRODUCT_IMAGE;
+          if (body.image !== undefined && String(body.image).trim() !== "") {
+            if (!isSafeImageUrl(String(body.image))) {
+              return sendJson(res, 400, { success: false, message: "image must be a valid https:// URL (<= 500 chars)" });
+            }
+            image = String(body.image).trim();
           }
           if (products.length >= MAX_SANDBOX_RECORDS) products.shift();
           const item = {
             id: nextProductId++,
-            name: String(body.name).trim(),
+            name,
             price: Number(body.price) || 0,
-            image: String(body.image || "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=640&q=80"),
+            image,
           };
           products.push(item);
           return sendJson(res, 201, { success: true, data: item });
-        } catch {
+        } catch (err) {
+          if (err.message === "payload-too-large") {
+            return sendJson(res, 413, { success: false, message: "Request body exceeds 32 KB showcase limit" });
+          }
           return sendJson(res, 400, { success: false, message: "Invalid JSON" });
         }
       }
@@ -331,14 +503,24 @@ export function createShowcaseServer(options = {}) {
       if (req.method === "PUT") {
         try {
           const body = await readJsonBody(req);
+          let nextImage = products[idx].image;
+          if (body.image !== undefined && String(body.image).trim() !== "") {
+            if (!isSafeImageUrl(String(body.image))) {
+              return sendJson(res, 400, { success: false, message: "image must be a valid https:// URL (<= 500 chars)" });
+            }
+            nextImage = String(body.image).trim();
+          }
           products[idx] = {
             ...products[idx],
-            name: body.name !== undefined ? String(body.name) : products[idx].name,
+            name: body.name !== undefined ? clampStr(body.name, 120) : products[idx].name,
             price: body.price !== undefined ? Number(body.price) : products[idx].price,
-            image: body.image !== undefined ? String(body.image) : products[idx].image,
+            image: nextImage,
           };
           return sendJson(res, 200, { success: true, data: products[idx] });
-        } catch {
+        } catch (err) {
+          if (err.message === "payload-too-large") {
+            return sendJson(res, 413, { success: false, message: "Request body exceeds 32 KB showcase limit" });
+          }
           return sendJson(res, 400, { success: false, message: "Invalid JSON" });
         }
       }
@@ -350,30 +532,52 @@ export function createShowcaseServer(options = {}) {
 
     // 02 - CMSWithMongo & React CMS/ImageUpload showcase compatibility (/api/v1/*)
     if (p === "/api/v1/login" && req.method === "POST") {
-      const body = await readJsonBody(req).catch(() => ({}));
-      return sendJson(res, 200, {
-        success: true,
-        data: { access_token: "showcase-jwt-demo-token", user: { _id: "usr-demo", email: body.email || "demo@allenxie.dev", name: "Demo User" } },
-      });
+      try {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, {
+          success: true,
+          data: { access_token: "showcase-jwt-demo-token", user: { _id: "usr-demo", email: clampStr(body.email || "demo@allenxie.dev", 120), name: "Demo User" } },
+        });
+      } catch (err) {
+        if (err.message === "payload-too-large") {
+          return sendJson(res, 413, { success: false, message: "Request body exceeds 32 KB showcase limit" });
+        }
+        return sendJson(res, 400, { success: false, message: "Invalid JSON" });
+      }
     }
     if (p === "/api/v1/register" && req.method === "POST") {
-      const body = await readJsonBody(req).catch(() => ({}));
-      return sendJson(res, 201, {
-        success: true,
-        data: { _id: "usr-" + Date.now(), email: body.email || "new@allenxie.dev", name: body.name || "New User" },
-      });
+      try {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, {
+          success: true,
+          data: { _id: "usr-" + Date.now(), email: clampStr(body.email || "new@allenxie.dev", 120), name: clampStr(body.name || "New User", 120) },
+        });
+      } catch (err) {
+        if (err.message === "payload-too-large") {
+          return sendJson(res, 413, { success: false, message: "Request body exceeds 32 KB showcase limit" });
+        }
+        return sendJson(res, 400, { success: false, message: "Invalid JSON" });
+      }
     }
     if (p === "/api/v1/articles") {
       if (req.method === "GET") return sendJson(res, 200, { success: true, data: cmsArticles });
       if (req.method === "POST") {
-        const body = await readJsonBody(req).catch(() => ({}));
-        if (cmsArticles.length >= MAX_SANDBOX_RECORDS) cmsArticles.shift();
-        const art = { _id: "art-" + Date.now(), title: body.title || "Untitled", content: body.content || "", status: "published", author: "Demo User" };
-        cmsArticles.push(art);
-        return sendJson(res, 201, { success: true, data: art });
+        try {
+          const body = await readJsonBody(req);
+          if (cmsArticles.length >= MAX_SANDBOX_RECORDS) cmsArticles.shift();
+          const art = { _id: "art-" + Date.now(), title: clampStr(body.title || "Untitled", 120), content: clampStr(body.content || "", 500), status: "published", author: "Demo User" };
+          cmsArticles.push(art);
+          return sendJson(res, 201, { success: true, data: art });
+        } catch (err) {
+          if (err.message === "payload-too-large") {
+            return sendJson(res, 413, { success: false, message: "Request body exceeds 32 KB showcase limit" });
+          }
+          return sendJson(res, 400, { success: false, message: "Invalid JSON" });
+        }
       }
     }
     if (p === "/api/v1/upload" && req.method === "POST") {
+      req.resume();
       return sendJson(res, 200, {
         success: true,
         url: "/showcase-mock-upload.png",
@@ -387,6 +591,10 @@ export function createShowcaseServer(options = {}) {
       correlationId: randomUUID(),
     });
   });
+
+  server.requestTimeout = 10_000;
+  server.headersTimeout = 5_000;
+  server.keepAliveTimeout = 5_000;
 
   return server;
 }

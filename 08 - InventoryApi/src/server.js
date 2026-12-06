@@ -49,10 +49,20 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       });
       res.end(text);
     };
+    const MAX_BODY_BYTES = 64 * 1024;
     const readBody = () =>
       new Promise((resolve, reject) => {
         let raw = '';
-        req.on('data', (chunk) => (raw += chunk));
+        let bytes = 0;
+        req.on('data', (chunk) => {
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > MAX_BODY_BYTES) {
+            req.destroy();
+            reject(new Error('body-too-large'));
+            return;
+          }
+          raw += chunk;
+        });
         req.on('end', () => {
           if (!raw) return resolve({});
           try {
@@ -61,6 +71,7 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
             reject(new Error('invalid-json'));
           }
         });
+        req.on('error', reject);
       });
 
     // Writes need the key in the `x-api-key` header. A missing or
