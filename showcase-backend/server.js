@@ -64,15 +64,14 @@ function clampStr(val, maxLen) {
 function applyCors(req, res) {
   const allowed = getAllowedOrigins();
   const origin = req.headers.origin || "";
-  let allowOrigin = allowed[0] || "https://allen5288.github.io";
   if (
-    allowed.includes(origin) ||
-    origin.startsWith("http://localhost:") ||
-    origin.startsWith("http://127.0.0.1:")
+    origin &&
+    (allowed.includes(origin) ||
+      origin.startsWith("http://localhost:") ||
+      origin.startsWith("http://127.0.0.1:"))
   ) {
-    allowOrigin = origin;
+    res.setHeader("Access-Control-Allow-Origin", origin);
   }
-  res.setHeader("Access-Control-Allow-Origin", allowOrigin);
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key");
   res.setHeader("Access-Control-Max-Age", "3600");
