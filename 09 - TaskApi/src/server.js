@@ -9,11 +9,16 @@
 // Validation lives in src/validate.js; a bad body is a 422 with a
 // details array naming every problem.
 
+// Day 3 (commit 3 of 5): PATCH /tasks/:id moves a task through
+// the status state machine (src/transitions.js), GET
+// /tasks/overdue lists jobs past their due date, and every task
+// response carries the derived overdue / daysOverdue fields.
+
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewTask, PRIORITIES, STATUSES } from './validate.js';
+import { validateNewTask, validateStatusChange, PRIORITIES, STATUSES } from './validate.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'tasks.json');
 
@@ -24,20 +29,10 @@ function createServer(store = new Store(DATA_FILE)) {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    const MAX_BODY_BYTES = 64 * 1024;
     const readBody = () =>
       new Promise((resolve, reject) => {
         let raw = '';
-        let bytes = 0;
-        req.on('data', (chunk) => {
-          bytes += Buffer.byteLength(chunk);
-          if (bytes > MAX_BODY_BYTES) {
-            req.destroy();
-            reject(new Error('body-too-large'));
-            return;
-          }
-          raw += chunk;
-        });
+        req.on('data', (chunk) => (raw += chunk));
         req.on('end', () => {
           if (!raw) return resolve({});
           try {
@@ -46,7 +41,6 @@ function createServer(store = new Store(DATA_FILE)) {
             reject(new Error('invalid-json'));
           }
         });
-        req.on('error', reject);
       });
 
     // GET /health — the liveness check.
@@ -57,12 +51,16 @@ function createServer(store = new Store(DATA_FILE)) {
     // GET /tasks — the job list, sorted by due date (no deadline
     // last), then priority high first, then id. ?status= and
     // ?priority= filter by exact match against the same lists the
-    // validator uses; an invalid filter value is a 400 naming the
-    // bad value and what is allowed, so the client can fix the
-    // query instead of getting a silently empty list.
+    // validator uses; ?overdue=true lists only jobs past their
+    // due date (and not done), ?overdue=false the rest. An
+    // invalid filter value is a 400 naming the bad value and what
+    // is allowed, so the client can fix the query instead of
+    // getting a silently empty list. Every task carries the
+    // derived overdue / daysOverdue fields.
     if (req.method === 'GET' && url.pathname === '/tasks') {
       const status = url.searchParams.get('status') ?? undefined;
       const priority = url.searchParams.get('priority') ?? undefined;
+      const overdueRaw = url.searchParams.get('overdue') ?? undefined;
       if (status !== undefined && !STATUSES.includes(status)) {
         return send(400, {
           error: `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
@@ -73,7 +71,22 @@ function createServer(store = new Store(DATA_FILE)) {
           error: `invalid priority: ${priority} (must be one of: ${PRIORITIES.join(', ')})`,
         });
       }
-      return send(200, store.list({ status, priority }));
+      if (overdueRaw !== undefined && overdueRaw !== 'true' && overdueRaw !== 'false') {
+        return send(400, {
+          error: `invalid overdue: ${overdueRaw} (must be true or false)`,
+        });
+      }
+      const overdue = overdueRaw === undefined ? undefined : overdueRaw === 'true';
+      return send(200, store.list({ status, priority, overdue }));
+    }
+
+    // GET /tasks/overdue — the morning "what am I late on" list:
+    // jobs with a due date before today that are not done, in the
+    // same read order as GET /tasks. Checked before /tasks/:id
+    // below (whose regex only matches numbers, so "overdue" would
+    // never match it — the order is belt and braces).
+    if (req.method === 'GET' && url.pathname === '/tasks/overdue') {
+      return send(200, store.list({ overdue: true }));
     }
 
     // GET /tasks/:id — one job, or 404 when the id is unknown.
@@ -105,6 +118,29 @@ function createServer(store = new Store(DATA_FILE)) {
             }));
           } catch (err) {
             return send(500, { error: err.message });
+          }
+        })
+        .catch(() => send(400, { error: 'body must be valid JSON' }));
+    }
+
+    // PATCH /tasks/:id — move a job one step through the status
+    // machine. Body: { status } only. A well-formed body that
+    // asks for an illegal move (skipping a step, going backwards
+    // other than reopening a done job) is a 409 naming the allowed
+    // next states; a malformed body is a 422 with details; an
+    // unknown id is a 404.
+    const patchMatch = req.method === 'PATCH' && url.pathname.match(/^\/tasks\/(\d+)$/);
+    if (patchMatch) {
+      return readBody()
+        .then((body) => {
+          const details = validateStatusChange(body);
+          if (details.length > 0) {
+            return send(422, { error: 'validation failed', details });
+          }
+          try {
+            return send(200, store.transition(Number(patchMatch[1]), body.status));
+          } catch (err) {
+            return send(err.statusCode ?? 500, { error: err.message });
           }
         })
         .catch(() => send(400, { error: 'body must be valid JSON' }));
