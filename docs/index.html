@@ -498,11 +498,31 @@ function switchLab(id) {
   });
 }
 
+function sanitizeApiUrl(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLocal)) {
+      return (parsed.origin + parsed.pathname).replace(/\/+$/, "");
+    }
+  } catch (_) {}
+  return "";
+}
+
 async function connectNodeUrl(raw) {
-  const url = (raw || "").trim().replace(/\/+$/, "");
+  const rawStr = (raw || "").trim();
+  const url = sanitizeApiUrl(rawStr);
   const badge = document.getElementById("nodeModeBadge");
   const hint = document.getElementById("nodeModeHint");
-  if (!url) return;
+  if (!rawStr) return;
+  if (!url) {
+    liveApi = "";
+    badge.textContent = "Browser Sandbox (Unsafe URL Blocked)";
+    badge.classList.remove("live");
+    hint.textContent = "Only https:// or http://localhost URLs are allowed — running local sandbox.";
+    return;
+  }
   try {
     const res = await fetch(`${url}/api/meta`);
     if (!res.ok) throw new Error("HTTP " + res.status);
@@ -528,18 +548,24 @@ async function loadBookingView() {
   let slots = ["09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"];
   let list = sbBookings;
   if (liveApi) {
-    const sData = await (await fetch(`${liveApi}/booking/slots?service=${svc}&date=${date}`)).json();
-    slots = sData.slots || [];
-    const bData = await (await fetch(`${liveApi}/booking/bookings`, { headers: { "x-api-key": demoKey } })).json();
-    list = bData.bookings || [];
+    const sRes = await fetch(`${liveApi}/booking/slots?service=${encodeURIComponent(svc)}&date=${encodeURIComponent(date)}`);
+    if (sRes.ok) {
+      const sData = await sRes.json();
+      slots = sData.slots || [];
+    }
+    const bRes = await fetch(`${liveApi}/booking/bookings`, { headers: { "x-api-key": demoKey } });
+    if (bRes.ok) {
+      const bData = await bRes.json();
+      list = bData.bookings || [];
+    }
   } else {
     const taken = new Set(sbBookings.filter((b) => b.serviceId === svc && b.date === date && b.status === "booked").map((b) => b.time));
     slots = slots.filter((t) => !taken.has(t));
   }
   if (!slots.includes(selectedSlot)) selectedSlot = slots[0] || "";
   document.getElementById("bkSlotRow").innerHTML = slots.length
-    ? slots.map((t) => `<button type="button" class="slot ${t === selectedSlot ? "sel" : ""}" data-slot="${t}">${t}</button>`).join("")
-    : `<span style="font-size:13px;color:var(--muted)">No free slots on ${date}</span>`;
+    ? slots.map((t) => `<button type="button" class="slot ${t === selectedSlot ? "sel" : ""}" data-slot="${esc(t)}">${esc(t)}</button>`).join("")
+    : `<span style="font-size:13px;color:var(--muted)">No free slots on ${esc(date)}</span>`;
   document.getElementById("bkList").innerHTML = list.filter((b) => b.status === "booked").slice(-4).map((b) => `
     <div class="row-card">
       <div><strong>${esc(b.customerName)}</strong> · ${esc(b.serviceId)} on ${esc(b.date)} @ ${esc(b.time)}</div>
@@ -567,7 +593,7 @@ async function createBooking() {
   if (liveApi) {
     const res = await fetch(`${liveApi}/booking/bookings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const data = await res.json();
-    st.textContent = "HTTP " + res.status;
+    st.textContent = res.status === 429 ? "429 Rate/Capacity Limit" : "HTTP " + res.status;
     logJson(log, res.ok ? "log-ok" : "log-err", JSON.stringify(data, null, 2));
   } else {
     const bk = { id: "bk-" + Date.now().toString(36), ...payload, status: "booked" };
@@ -600,7 +626,11 @@ async function cancelBooking(id) {
 async function loadInventoryView() {
   let items = sbInventory;
   if (liveApi) {
-    items = await (await fetch(`${liveApi}/inventory/items`)).json();
+    const res = await fetch(`${liveApi}/inventory/items`);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data)) items = data;
+    }
   }
   document.getElementById("invList").innerHTML = items.map((it) => `
     <div class="row-card">
@@ -649,7 +679,10 @@ async function adjustInventory(id, delta) {
 
 async function downloadCsv() {
   let csv = "id,name,quantity,priceAud\n" + sbInventory.map((i) => `${i.id},"${i.name}",${i.quantity},${i.priceAud}`).join("\n");
-  if (liveApi) csv = await (await fetch(`${liveApi}/inventory/export.csv`)).text();
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/inventory/export.csv`);
+    if (res.ok) csv = await res.text();
+  }
   const blob = new Blob([csv], { type: "text/csv" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -668,7 +701,11 @@ async function loadTasksView() {
     const qs = new URLSearchParams();
     if (statusF) qs.set("status", statusF);
     if (prioF) qs.set("priority", prioF);
-    tasks = await (await fetch(`${liveApi}/tasks/tasks?${qs.toString()}`)).json();
+    const res = await fetch(`${liveApi}/tasks/tasks?${qs.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data)) tasks = data;
+    }
   } else {
     const rank = { high: 0, medium: 1, low: 2 };
     tasks = sbTasks
@@ -709,7 +746,7 @@ async function addTask() {
       body: JSON.stringify({ title, dueDate, priority, status: "todo" })
     });
     const data = await res.json();
-    st.textContent = "HTTP " + res.status;
+    st.textContent = res.status === 429 ? "429 Rate/Capacity Limit" : "HTTP " + res.status;
     logJson(log, res.ok ? "log-ok" : "log-err", JSON.stringify(data, null, 2));
   } else {
     const errs = [];
@@ -732,7 +769,10 @@ async function addTask() {
 /* Lab 01: Movies */
 async function loadMoviesView() {
   let list = sbMovies;
-  if (liveApi) list = (await (await fetch(`${liveApi}/movies`)).json()).movies || [];
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/movies`);
+    if (res.ok) list = (await res.json()).movies || [];
+  }
   document.getElementById("movList").innerHTML = list.map((m) => `
     <div class="row-card">
       <div><strong>${esc(m.title)}</strong> ★ ${m.averageRating}<br><span style="font-size:12.5px;color:var(--muted)">${esc(m.description)}</span></div>
@@ -838,7 +878,7 @@ document.querySelectorAll("[data-err]").forEach((b) => {
   b.addEventListener("click", () => triggerSafeError(b.getAttribute("data-err")));
 });
 
-const qApi = new URLSearchParams(window.location.search).get("api") || SHOWCASE_CONFIG.apiBaseUrl;
+const qApi = sanitizeApiUrl(new URLSearchParams(window.location.search).get("api") || SHOWCASE_CONFIG.apiBaseUrl);
 if (qApi) {
   document.getElementById("nodeApiInput").value = qApi;
   connectNodeUrl(qApi);
