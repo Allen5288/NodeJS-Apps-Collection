@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Interactive Node.js API & Cloud Run showcase by Allen Xie — BookingApi, InventoryApi with CSV & webhooks, TaskApi, Movie System, and Safe Error Handling.">
+<link rel="icon" href="data:,">
+<title>NodeJS Apps Collection — Live API &amp; Cloud Run Showcase | Allen Xie</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Public+Sans:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,500;0,8..60,600;1,8..60,500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f6f6f1;--bg-soft:#eeeee6;--surface:#ffffff;--surface2:#eeeee6;--ink:#121613;--ink-2:#3a443d;--muted:#5b655f;
+    --line:#dddcd2;--line-strong:#c6c4b8;--accent:#0a6b4f;--accent-ink:#ffffff;--accent-soft:#dff0e8;
+    --amber:#9a5b13;--amber-soft:#fdf0d5;--danger:#a61b1b;--danger-soft:#fbe8e8;
+    --code-bg:#111714;--code-ink:#d9e8de;--code-dim:#7d8f83;--radius:16px;
+    --shadow:0 1px 2px rgba(18,22,19,.04),0 10px 28px -16px rgba(18,22,19,.12);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0e1210;--bg-soft:#141a17;--surface:#171c19;--surface2:#1e2420;--ink:#edf2ee;--ink-2:#c4cec7;--muted:#9aa8a0;
+      --line:#2a332e;--line-strong:#39443d;--accent:#3ecf9b;--accent-ink:#07120c;--accent-soft:#17362b;
+      --amber:#eab354;--amber-soft:#352811;--danger:#f87171;--danger-soft:#3a1717;
+      --code-bg:#080a09;--code-ink:#d9e8de;--code-dim:#7d8f83;
+      --shadow:0 1px 2px rgba(0,0,0,.35),0 14px 32px -18px rgba(0,0,0,.65);
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"Public Sans",system-ui,sans-serif;font-size:16px;line-height:1.58;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+  .serif{font-family:"Source Serif 4",Georgia,serif}
+  .mono{font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+  .wrap{max-width:1140px;margin:0 auto;padding:0 22px}
+
+  .topbar{position:sticky;top:0;z-index:40;background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  .topbar-in{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:60px;flex-wrap:wrap;padding:6px 0}
+  .top-left{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .back-portfolio{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:var(--ink-2);background:var(--surface);border:1px solid var(--line-strong);padding:7px 12px;border-radius:999px;min-height:36px}
+  .back-portfolio:hover{background:var(--surface2);color:var(--ink);text-decoration:none}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:-.015em;color:var(--ink)}
+  .mark{width:36px;height:36px;border-radius:10px;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-family:"IBM Plex Mono",monospace;font-size:12px;font-weight:600}
+  .nav{display:flex;gap:4px;flex-wrap:wrap}
+  .nav a{color:var(--ink-2);font-size:14px;font-weight:600;padding:8px 12px;border-radius:8px;min-height:38px;display:inline-flex;align-items:center}
+  .nav a:hover{background:var(--surface2);color:var(--ink);text-decoration:none}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:9px 16px;border-radius:10px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink)}
+  .btn:hover{background:var(--surface2);text-decoration:none}
+  .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .btn.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .btn.sm{min-height:34px;padding:5px 11px;font-size:12.5px}
+
+  .hero{padding:40px 0 24px}
+  .status-strip{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:18px;font-size:13.5px}
+  .mode-pill{font-family:"IBM Plex Mono",monospace;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--amber-soft);color:var(--amber)}
+  .mode-pill.live{background:var(--accent-soft);color:var(--accent)}
+  .api-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .api-bar input{padding:7px 11px;border-radius:8px;border:1px solid var(--line-strong);background:var(--bg);color:var(--ink);font-family:"IBM Plex Mono",monospace;font-size:12.5px;min-width:250px}
+
+  .hero-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:30px;align-items:start}
+  .domain-tag{display:inline-flex;align-items:center;gap:8px;background:var(--accent-soft);color:var(--accent);font-family:"IBM Plex Mono",monospace;font-size:12.5px;font-weight:600;padding:6px 11px;border-radius:999px}
+  h1{font-family:"Source Serif 4",Georgia,serif;font-weight:600;font-size:clamp(34px,4.8vw,54px);line-height:1.06;letter-spacing:-.02em;margin:14px 0 14px}
+  h1 em{font-style:italic;color:var(--accent)}
+  .lead{font-size:17.5px;color:var(--ink-2);max-width:640px;margin:0}
+  .hero-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:24px}
+  .stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:15px}
+  .stat strong{font-family:"Source Serif 4",Georgia,serif;font-size:28px;display:block;line-height:1.1}
+  .stat span{font-size:13px;color:var(--muted);font-weight:600}
+
+  .terminal{background:var(--code-bg);color:var(--code-ink);border-radius:var(--radius);border:1px solid var(--line);box-shadow:var(--shadow);overflow:hidden}
+  .terminal-head{display:flex;align-items:center;gap:7px;padding:11px 16px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .terminal-head i{width:10px;height:10px;border-radius:50%;background:#3a4740;display:block}
+  .terminal-head span{margin-left:6px;font-size:12px;color:var(--code-dim)}
+  .terminal pre{margin:0;padding:18px;font-size:12.5px;line-height:1.68;white-space:pre-wrap;overflow-x:auto}
+  .terminal b{color:#7ee2b8;font-weight:600}
+
+  .section{padding:34px 0}
+  .sec-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+  .sec-head h2{font-family:"Source Serif 4",Georgia,serif;font-size:clamp(26px,3.2vw,34px);font-weight:600;letter-spacing:-.015em;margin:0}
+  .sec-head p{color:var(--muted);margin:6px 0 0;max-width:660px}
+
+  .controls{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  .search{flex:1;min-width:220px}
+  .search input{width:100%;padding:11px 15px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font:inherit;font-size:14.5px;min-height:44px}
+  .pills{display:flex;gap:8px;flex-wrap:wrap}
+  .pill{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);padding:8px 14px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:700;cursor:pointer;min-height:42px}
+  .pill.active{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px}
+  .card-top{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+  .tag{font-family:"IBM Plex Mono",monospace;font-size:11.2px;font-weight:600;padding:4px 9px;border-radius:999px;background:var(--surface2);color:var(--ink-2)}
+  .tag.live{background:var(--accent-soft);color:var(--accent)}
+  .card h3{margin:0;font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;line-height:1.22}
+  .card p{margin:0;color:var(--ink-2);font-size:14.3px}
+  .stack{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-family:"IBM Plex Mono",monospace;font-size:11.2px;border:1px solid var(--line-strong);padding:3px 8px;border-radius:999px;color:var(--ink-2);background:var(--bg)}
+  .path{font-family:"IBM Plex Mono",monospace;font-size:11.5px;background:var(--bg-soft);padding:7px 9px;border-radius:8px;color:var(--ink-2);word-break:break-all}
+  .card-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+
+  .lab-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .lab-tab{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);padding:9px 14px;border-radius:10px;font:inherit;font-size:13.5px;font-weight:700;cursor:pointer;min-height:42px}
+  .lab-tab.active{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .lab-panel{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+  .lab-panel[hidden]{display:none}
+  .lab-head{background:var(--ink);color:var(--bg);padding:14px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  .lab-head span{font-family:"IBM Plex Mono",monospace;font-size:12px;opacity:.82}
+  .lab-body{padding:20px}
+  .lab-grid{display:grid;grid-template-columns:1.08fr .92fr;gap:18px;align-items:start}
+  .form-box{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .field input,.field select{width:100%;padding:9px 12px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font:inherit;font-size:14px}
+  .two-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .slot-row{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0 12px}
+  .slot{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);padding:7px 11px;border-radius:9px;font-family:"IBM Plex Mono",monospace;font-size:12.5px;font-weight:600;cursor:pointer}
+  .slot.sel{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .list-stack{display:grid;gap:8px;margin-top:10px}
+  .row-card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13.5px}
+
+  .console-box{background:var(--code-bg);color:var(--code-ink);border-radius:14px;padding:16px;font-family:"IBM Plex Mono",monospace;font-size:12px;line-height:1.65}
+  .console-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,.12)}
+  .console-log{max-height:330px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
+  .log-ok{color:#7ee2b8}
+  .log-warn{color:#f6c46b}
+  .log-err{color:#fca5a5}
+  .log-dim{color:#8da194}
+
+  .ext-box{background:var(--ink);color:var(--bg);border-radius:var(--radius);padding:24px;display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+  .ext-box p{margin:6px 0 0;opacity:.82;max-width:650px}
+
+  footer{border-top:1px solid var(--line);padding:30px 0 46px;margin-top:26px;font-size:14px;color:var(--muted)}
+  .switcher{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 18px}
+  .switcher a{padding:6px 12px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);font-weight:600;font-size:13px}
+  .switcher a.current{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+
+  @media (max-width:920px){
+    .hero-grid,.grid,.lab-grid,.two-fields{grid-template-columns:1fr}
+    .nav{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <div class="top-left">
+      <a class="back-portfolio" href="https://allen5288.github.io/#work">← Portfolio</a>
+      <div class="brand">
+        <div class="mark">JS</div>
+        <div>NodeJS Apps Collection</div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Page sections">
+      <a href="#projects">All 10 Projects</a>
+      <a href="#lab">Live API Playground</a>
+      <a href="#add">GCP Cloud Run</a>
+    </nav>
+    <a class="btn dark sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener">GitHub Repo ↗</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="status-strip">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="mode-pill" id="nodeModeBadge">Browser Sandbox (GCP Gateway Ready)</span>
+        <span id="nodeModeHint" style="color:var(--muted)">Paste your Cloud Run URL or deploy <span class="mono">showcase-backend/deploy-gcp.sh</span></span>
+      </div>
+      <div class="api-bar">
+        <input id="nodeApiInput" type="url" placeholder="https://nodejs-apps-showcase-...run.app">
+        <button class="btn sm primary" type="button" id="connectNodeBtn">Connect Live GCP</button>
+      </div>
+    </div>
+
+    <div class="hero-grid">
+      <div>
+        <span class="domain-tag">Node.js 22 · Zero-DB Cloud Run Gateway · 10 Folders</span>
+        <h1>Production <em>Node.js APIs</em> — live, testable, zero bloat.</h1>
+        <p class="lead">From zero-dependency <span class="mono">node:http</span> business APIs (Sydney salon bookings, Ponds &amp; Pine inventory + CSV + webhooks, sole-trader job tracker) to MongoDB CMS, PostgreSQL CRUD, and safe error boundaries — backed by one unified scale-to-zero Cloud Run service.</p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#lab">Launch Live API Playground ↓</a>
+          <a class="btn" href="#projects">Browse All 10 Folders</a>
+        </div>
+        <div class="stats">
+          <div class="stat"><strong id="projCount">10</strong><span>Backend modules</span></div>
+          <div class="stat"><strong>80+</strong><span>Node test assertions</span></div>
+          <div class="stat"><strong>$0.00</strong><span>Idle GCP Cloud Run</span></div>
+        </div>
+      </div>
+
+      <div class="terminal" aria-label="NodeJS repository map">
+        <div class="terminal-head"><i></i><i></i><i></i><span>nodejs-apps-collection — unified gateway</span></div>
+        <pre><b>showcase-backend/server.js</b> (Cloud Run us-central1)
+├─ GET  /health                  ← live container probe
+├─ /booking/*                    ← mounts REAL 07 - BookingApi
+├─ /inventory/*                  ← mounts REAL 08 - InventoryApi (+ CSV)
+├─ /tasks/*                      ← mounts REAL 09 - TaskApi (fsync)
+├─ /movies, /movies/:id/reviews  ← 01 - MovieSystemManagement
+├─ /api/products                 ← 05 - ProductManageWithPostgres
+├─ /api/v1/*                     ← 02 - CMS + React FE support
+└─ /best-practices/error-demo    ← 00 - Safe Error Responses</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="projects">
+    <div class="sec-head">
+      <div>
+        <h2>Complete Repository Catalog (<span class="mono">00</span> – <span class="mono">09</span>)</h2>
+        <p>Every folder in <span class="mono">NodeJS-Apps-Collection</span>, searchable by stack or pattern.</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="search"><input id="searchInput" type="search" placeholder="Search BookingApi, InventoryApi, MongoDB, PostgreSQL, Error..." aria-label="Search NodeJS projects"></div>
+      <div class="pills" id="filterPills">
+        <button class="pill active" type="button" data-filter="all">All (10)</button>
+        <button class="pill" type="button" data-filter="live-api">Live Interactive</button>
+        <button class="pill" type="button" data-filter="database">SQL &amp; NoSQL</button>
+        <button class="pill" type="button" data-filter="architecture">Practices &amp; Cloud</button>
+      </div>
+    </div>
+    <div class="grid" id="projectGrid"></div>
+  </section>
+
+  <section class="section" id="lab">
+    <div class="sec-head">
+      <div>
+        <h2>Interactive Node.js API Playground</h2>
+        <p>Hits the real Cloud Run gateway when connected above, or executes the identical validation, sorting, CSV, and correlation-ID rules right inside your browser.</p>
+      </div>
+    </div>
+
+    <div class="lab-tabs" role="tablist">
+      <button class="lab-tab active" type="button" role="tab" aria-selected="true" data-lab="booking">07 · BookingApi (Salon Slots)</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="inventory">08 · InventoryApi (Stock + CSV)</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="tasks">09 · TaskApi (Electrician Jobs)</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="movies">01 · Movies + Reviews</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="errors">00 · Safe Error Lab</button>
+    </div>
+
+    <!-- LAB 07: BookingApi -->
+    <div class="lab-panel" id="lab-booking">
+      <div class="lab-head">
+        <strong>07 - BookingApi · Sydney Salon Slot Reservation</strong>
+        <span>GET /services · GET /slots · POST /bookings · DELETE /bookings/:id</span>
+      </div>
+      <div class="lab-body lab-grid">
+        <div class="form-box">
+          <div class="two-fields">
+            <div class="field">
+              <label for="bkSvc">Service</label>
+              <select id="bkSvc">
+                <option value="haircut">Haircut (45m · $65)</option>
+                <option value="colour">Colour + cut (120m · $180)</option>
+                <option value="consult">Consultation (30m · $0)</option>
+              </select>
+            </div>
+            <div class="field"><label for="bkDate">Date</label><input id="bkDate" type="date"></div>
+          </div>
+          <div class="field">
+            <label>Free Slots (click a free time to select)</label>
+            <div class="slot-row" id="bkSlotRow"></div>
+          </div>
+          <div class="two-fields">
+            <div class="field"><label for="bkName">Customer Name</label><input id="bkName" value="Chloe Tran"></div>
+            <div class="field"><label for="bkPhone">Phone</label><input id="bkPhone" value="0422333444"></div>
+          </div>
+          <button class="btn primary" type="button" id="bkBookBtn" style="width:100%">▶ POST /booking/bookings</button>
+          <div class="list-stack" id="bkList"></div>
+        </div>
+        <div class="console-box">
+          <div class="console-head"><span>BOOKING API RESPONSE</span><span id="bkStatus" class="log-dim">Ready</span></div>
+          <div class="console-log" id="bkLog">Pick a slot and submit a booking — watch it disappear from free slots immediately, or cancel it to free the slot again.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LAB 08: InventoryApi -->
+    <div class="lab-panel" id="lab-inventory" hidden>
+      <div class="lab-head">
+        <strong>08 - InventoryApi · Ponds &amp; Pine Shelf + Low-Stock Alerts + CSV</strong>
+        <span>GET /items · PATCH /items/:id (x-api-key) · GET /export.csv</span>
+      </div>
+      <div class="lab-body lab-grid">
+        <div class="form-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <strong>Live Stock Shelf</strong>
+            <button class="btn sm primary" type="button" id="invCsvBtn">↓ Download /export.csv</button>
+          </div>
+          <div class="list-stack" id="invList"></div>
+          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+            <strong style="font-size:13px">Low-Stock Queue (threshold ≤ 5)</strong>
+            <div id="invLowList" style="font-size:13px;color:var(--amber);margin-top:4px"></div>
+          </div>
+        </div>
+        <div class="console-box">
+          <div class="console-head"><span>INVENTORY AUDIT &amp; WEBHOOK LOG</span><span id="invStatus" class="log-dim">Ready</span></div>
+          <div class="console-log" id="invLog">Adjust stock (+1 / -1) to see authenticated PATCH /items/:id updates, threshold-crossing webhook payloads, or export the CSV spreadsheet.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LAB 09: TaskApi -->
+    <div class="lab-panel" id="lab-tasks" hidden>
+      <div class="lab-head">
+        <strong>09 - TaskApi · Electrician Job Queue (Sorted by Due Date + Priority)</strong>
+        <span>GET /tasks?status=&amp;priority= · POST /tasks (422 validation)</span>
+      </div>
+      <div class="lab-body lab-grid">
+        <div class="form-box">
+          <div class="field"><label for="tskTitle">Job Title</label><input id="tskTitle" placeholder="e.g. Install EV charger in Marrickville"></div>
+          <div class="two-fields">
+            <div class="field"><label for="tskDue">Due Date (YYYY-MM-DD — try invalid 2026-02-30!)</label><input id="tskDue" value="2026-12-18"></div>
+            <div class="field">
+              <label for="tskPrio">Priority</label>
+              <select id="tskPrio">
+                <option value="high">high</option>
+                <option value="medium">medium</option>
+                <option value="low">low</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn primary" type="button" id="tskAddBtn" style="width:100%">▶ POST /tasks/tasks</button>
+          <div class="two-fields" style="margin-top:12px">
+            <div class="field"><label for="tskFilterStatus">Filter Status</label><select id="tskFilterStatus"><option value="">All statuses</option><option value="todo">todo</option><option value="in-progress">in-progress</option><option value="done">done</option></select></div>
+            <div class="field"><label for="tskFilterPrio">Filter Priority</label><select id="tskFilterPrio"><option value="">All priorities</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option></select></div>
+          </div>
+          <div class="list-stack" id="tskList"></div>
+        </div>
+        <div class="console-box">
+          <div class="console-head"><span>TASKAPI TRACE</span><span id="tskStatus" class="log-dim">Ready</span></div>
+          <div class="console-log" id="tskLog">Tasks sort automatically by soonest due date (no deadline last), then high → medium → low priority.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LAB 01: MovieSystemManagement -->
+    <div class="lab-panel" id="lab-movies" hidden>
+      <div class="lab-head">
+        <strong>01 - MovieSystemManagement · Catalog &amp; Ratings</strong>
+        <span>GET /movies · POST /movies · POST /movies/:id/reviews</span>
+      </div>
+      <div class="lab-body lab-grid">
+        <div class="form-box">
+          <div class="two-fields">
+            <div class="field"><label for="movTitle">New Movie Title</label><input id="movTitle" placeholder="Interstellar"></div>
+            <div class="field"><label for="movDesc">Short Synopsis</label><input id="movDesc" placeholder="Explorers travel through a wormhole"></div>
+          </div>
+          <button class="btn primary sm" type="button" id="movAddBtn">+ Add Movie</button>
+          <div class="list-stack" id="movList" style="margin-top:14px"></div>
+        </div>
+        <div class="console-box">
+          <div class="console-head"><span>MOVIES API TRACE</span><span id="movStatus" class="log-dim">Ready</span></div>
+          <div class="console-log" id="movLog">Add a movie or submit a 1–5 star review on an existing film to recalculate averageRating live.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LAB 00: Safe Error Handling -->
+    <div class="lab-panel" id="lab-errors" hidden>
+      <div class="lab-head">
+        <strong>00 - BestPractiseSummary · Safe Error Boundary (Practice 2.14)</strong>
+        <span>Consistent { code, message, correlationId } — Zero Stack Trace Leaks</span>
+      </div>
+      <div class="lab-body lab-grid">
+        <div class="form-box">
+          <p style="margin-top:0;font-size:14.5px;color:var(--ink-2)">Trigger real error categories from <span class="mono">GET /best-practices/error-demo</span> and inspect how programmer errors vs operational errors are masked before reaching clients:</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn sm primary" type="button" data-err="validation">400 Validation Error</button>
+            <button class="btn sm" type="button" data-err="not_found">404 Not Found</button>
+            <button class="btn sm" type="button" data-err="internal">500 Internal Fault (Safe Mask)</button>
+          </div>
+        </div>
+        <div class="console-box">
+          <div class="console-head"><span>SAFE ERROR RESPONSE PAYLOAD</span><span id="errStatus" class="log-dim">Ready</span></div>
+          <div class="console-log" id="errLog">Select an error scenario to inspect its public JSON envelope.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="add">
+    <div class="ext-box">
+      <div>
+        <h2 class="serif" style="margin:0;font-size:26px">Unified Cloud Run Backend (~$0/mo)</h2>
+        <p>Deploy <span class="mono">showcase-backend/</span> to GCP <span class="mono">us-central1</span> in one command (`min-instances=0`, `max-instances=2`, zero external database fees). It mounts real <span class="mono">07</span>, <span class="mono">08</span>, and <span class="mono">09</span> servers directly.</p>
+      </div>
+      <a class="btn primary" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/showcase-backend" target="_blank" rel="noopener">Inspect Gateway Code ↗</a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <strong>Explore all 8 collection showcases</strong>
+    <div class="switcher">
+      <a href="https://allen5288.github.io/">← Main Portfolio</a>
+      <a href="https://allen5288.github.io/AI-Apps-Collection/">AI &amp; RAG</a>
+      <a href="https://allen5288.github.io/AWS-Apps-Collection/">AWS</a>
+      <a href="https://allen5288.github.io/Azure-Apps-Collection/">Azure</a>
+      <a href="https://allen5288.github.io/GCP-Apps-Collection/">GCP</a>
+      <a class="current" href="https://allen5288.github.io/NodeJS-Apps-Collection/">Node.js</a>
+      <a href="https://allen5288.github.io/Python-Apps-Collection/">Python</a>
+      <a href="https://allen5288.github.io/React-Apps-Collection/">React</a>
+      <a href="https://allen5288.github.io/Devops-Apps-Collection/">DevOps</a>
+    </div>
+    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener">github.com/Allen5288/NodeJS-Apps-Collection</a></div>
+  </div>
+</footer>
+
+<script>
+const SHOWCASE_CONFIG = { apiBaseUrl: "" };
+
+const PROJECTS = [
+  { id: "07", category: "live-api", badge: "Live on Cloud Run", badgeClass: "live", title: "07 · BookingApi (Salon Slots)", summary: "Zero-dependency node:http appointment API with free-slot checks, JSON store persistence, API-key protected cancellation, and systemd/backup scripts.", stack: ["Node 22", "node:http", "x-api-key", "node:test"], path: "07 - BookingApi/", labTarget: "booking" },
+  { id: "08", category: "live-api", badge: "Live on Cloud Run", badgeClass: "live", title: "08 · InventoryApi (Stock + CSV + Webhooks)", summary: "Ponds & Pine homewares stock ledger with audit trail, low-stock threshold alerts, crossing webhook notifications, and live CSV spreadsheet export.", stack: ["Node 22", "CSV Export", "Webhooks", "35 Tests"], path: "08 - InventoryApi/", labTarget: "inventory" },
+  { id: "09", category: "live-api", badge: "Live on Cloud Run", badgeClass: "live", title: "09 · TaskApi (Electrician Job Queue)", summary: "Fsync-durable job tracker enforcing real calendar dates (YYYY-MM-DD), priority sorting, and strict 422 validation arrays.", stack: ["Node 22", "Atomic fsync", "Validation", "26 Tests"], path: "09 - TaskApi/", labTarget: "tasks" },
+  { id: "01", category: "live-api", badge: "Interactive Sandbox", badgeClass: "live", title: "01 · MovieSystemManagement", summary: "RESTful movie catalog supporting keyword search, rating-sorted lists, and nested customer review aggregation.", stack: ["Express", "REST", "Reviews", "Pagination"], path: "01-MovieSystemManagement/", labTarget: "movies" },
+  { id: "00", category: "architecture", badge: "Best Practices", badgeClass: "", title: "00 · Node.js Best Practices & Safe Error Handler", summary: "Layered architecture guidelines, hierarchical env config, and unified safe error envelopes (code, message, correlationId) without stack-trace leaks.", stack: ["Architecture", "Error Boundary", "Security"], path: "00 - BestPractiseSummary/", labTarget: "errors" },
+  { id: "02", category: "database", badge: "MongoDB + JWT", badgeClass: "", title: "02 · CMSWithMongo", summary: "Full CMS backend with Express, Mongoose models, JWT auth, Joi validation, Winston logging, and Cypress/Jest suites (pairs with React 01-CMS-FE).", stack: ["Express", "MongoDB", "JWT", "Joi", "Jest"], path: "02 - CMSWithMongo/", labTarget: null },
+  { id: "03", category: "database", badge: "Social API", badgeClass: "", title: "03 · SocialPostApp Sample Structure", summary: "Modular Express social backend with Helmet, CORS, rate limiting, MongoDB posts/comments/likes, and serverless handler wrapper.", stack: ["Express", "MongoDB", "Helmet", "Rate Limit"], path: "03 - SocialPostApp - SampleStructure/", labTarget: null },
+  { id: "04", category: "database", badge: "MySQL", badgeClass: "", title: "04 · BackendSystemWithMySql", summary: "Relational user and product management REST API with SQL schema initialization scripts and automated cURL/batch test suites.", stack: ["Node.js", "Express", "MySQL", "SQL Schema"], path: "04 - BackendSystemWithMySql/", labTarget: null },
+  { id: "05", category: "database", badge: "PostgreSQL", badgeClass: "", title: "05 · ProductManageWithPostgres", summary: "ES-module PostgreSQL product management API powering React ProductManagementApp (03) — contract supported live in Cloud Run gateway.", stack: ["ES Modules", "PostgreSQL", "Express", "Helmet"], path: "05 - ProductManageWithPostgres/", labTarget: null },
+  { id: "06", category: "architecture", badge: "Enterprise TS", badgeClass: "", title: "06 · ServerlessFramworkExApp", summary: "Strict TypeScript clean-architecture enterprise serverless template (Handler → Service → Repository → Domain) for AWS ARM64.", stack: ["TypeScript", "Serverless v3", "Clean Arch", "Jest"], path: "06 - ServerlessFramworkExApp/", labTarget: null }
+];
+
+let activeFilter = "all";
+let liveApi = "";
+let demoKey = "showcase-demo-key";
+let selectedSlot = "";
+
+// Local sandbox state matching 07/08/09/01 rules
+const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+const sbBookings = [
+  { id: "bk-seed-1", serviceId: "haircut", date: tomorrow, time: "10:00", customerName: "Liam Patel", phone: "0412345678", status: "booked" }
+];
+const sbInventory = [
+  { id: 1, name: "Stoneware Mug — Eucalyptus", quantity: 14, priceAud: 28 },
+  { id: 2, name: "Linen Table Runner — Oat", quantity: 3, priceAud: 64 },
+  { id: 3, name: "Soy Candle — Coastal Fig", quantity: 2, priceAud: 38 }
+];
+const sbTasks = [
+  { id: 1, title: "Inspect switchboard RCD in Surry Hills", dueDate: tomorrow, priority: "high", status: "todo" },
+  { id: 2, title: "Replace 6 LED downlights — Balmain", dueDate: new Date(Date.now() + 259200000).toISOString().slice(0, 10), priority: "medium", status: "in-progress" },
+  { id: 3, title: "Send compliance cert for Newtown café", dueDate: null, priority: "low", status: "done" }
+];
+const sbMovies = [
+  { id: 1, title: "Inception", description: "A skilled thief steals secrets from layered dreams.", averageRating: 4.8, reviews: [{ content: "Smart pacing", rating: 5 }] },
+  { id: 2, title: "Arrival", description: "A linguist decodes an alien language across non-linear time.", averageRating: 4.9, reviews: [{ content: "Brilliant sci-fi", rating: 5 }] }
+];
+
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c])); }
+function logJson(el, cls, txt) { const d = document.createElement("div"); d.className = cls; d.textContent = txt; el.appendChild(d); el.scrollTop = el.scrollHeight; }
+
+function renderProjects() {
+  const q = (document.getElementById("searchInput").value || "").toLowerCase();
+  const list = PROJECTS.filter((p) => {
+    const okF = activeFilter === "all" || p.category === activeFilter;
+    const hay = `${p.title} ${p.summary} ${p.stack.join(" ")} ${p.path}`.toLowerCase();
+    return okF && hay.indexOf(q) !== -1;
+  });
+  document.getElementById("projCount").textContent = PROJECTS.length;
+  document.getElementById("projectGrid").innerHTML = list.map((p) => `
+    <article class="card">
+      <div class="card-top"><span class="tag">${esc(p.category)}</span><span class="tag ${esc(p.badgeClass)}">${esc(p.badge)}</span></div>
+      <h3>${esc(p.title)}</h3>
+      <p>${esc(p.summary)}</p>
+      <div class="stack">${p.stack.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</div>
+      <div class="path">${esc(p.path)}</div>
+      <div class="card-foot">
+        ${p.labTarget ? `<button class="btn primary sm" type="button" data-open-lab="${esc(p.labTarget)}">Try Live Lab ↓</button>` : `<span style="font-size:12.5px;color:var(--muted)">Code &amp; schema</span>`}
+        <a class="btn sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener">Code ↗</a>
+      </div>
+    </article>
+  `).join("");
+  document.querySelectorAll("[data-open-lab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      switchLab(b.getAttribute("data-open-lab"));
+      document.getElementById("lab").scrollIntoView({ behavior: "smooth" });
+    });
+  });
+}
+
+function switchLab(id) {
+  document.querySelectorAll(".lab-tab").forEach((t) => {
+    const on = t.getAttribute("data-lab") === id;
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  ["booking", "inventory", "tasks", "movies", "errors"].forEach((k) => {
+    document.getElementById("lab-" + k).hidden = k !== id;
+  });
+}
+
+async function connectNodeUrl(raw) {
+  const url = (raw || "").trim().replace(/\/+$/, "");
+  const badge = document.getElementById("nodeModeBadge");
+  const hint = document.getElementById("nodeModeHint");
+  if (!url) return;
+  try {
+    const res = await fetch(`${url}/api/meta`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const meta = await res.json();
+    liveApi = url;
+    demoKey = meta.demoApiKey || demoKey;
+    badge.textContent = "Live on GCP Cloud Run";
+    badge.classList.add("live");
+    hint.textContent = `Connected to ${url} (rev: ${meta.revision})`;
+    await Promise.all([loadBookingView(), loadInventoryView(), loadTasksView(), loadMoviesView()]);
+  } catch (err) {
+    liveApi = "";
+    badge.textContent = "Browser Sandbox (Fallback)";
+    badge.classList.remove("live");
+    hint.textContent = `Could not reach ${url} (${err.message}) — running local sandbox.`;
+  }
+}
+
+/* Lab 07: BookingApi */
+async function loadBookingView() {
+  const svc = document.getElementById("bkSvc").value;
+  const date = document.getElementById("bkDate").value || tomorrow;
+  let slots = ["09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"];
+  let list = sbBookings;
+  if (liveApi) {
+    const sData = await (await fetch(`${liveApi}/booking/slots?service=${svc}&date=${date}`)).json();
+    slots = sData.slots || [];
+    const bData = await (await fetch(`${liveApi}/booking/bookings`, { headers: { "x-api-key": demoKey } })).json();
+    list = bData.bookings || [];
+  } else {
+    const taken = new Set(sbBookings.filter((b) => b.serviceId === svc && b.date === date && b.status === "booked").map((b) => b.time));
+    slots = slots.filter((t) => !taken.has(t));
+  }
+  if (!slots.includes(selectedSlot)) selectedSlot = slots[0] || "";
+  document.getElementById("bkSlotRow").innerHTML = slots.length
+    ? slots.map((t) => `<button type="button" class="slot ${t === selectedSlot ? "sel" : ""}" data-slot="${t}">${t}</button>`).join("")
+    : `<span style="font-size:13px;color:var(--muted)">No free slots on ${date}</span>`;
+  document.getElementById("bkList").innerHTML = list.filter((b) => b.status === "booked").slice(-4).map((b) => `
+    <div class="row-card">
+      <div><strong>${esc(b.customerName)}</strong> · ${esc(b.serviceId)} on ${esc(b.date)} @ ${esc(b.time)}</div>
+      <button class="btn sm" type="button" data-cancel-bk="${esc(b.id)}">Cancel</button>
+    </div>
+  `).join("");
+}
+
+async function createBooking() {
+  const payload = {
+    serviceId: document.getElementById("bkSvc").value,
+    date: document.getElementById("bkDate").value || tomorrow,
+    time: selectedSlot,
+    customerName: document.getElementById("bkName").value.trim(),
+    phone: document.getElementById("bkPhone").value.trim()
+  };
+  const log = document.getElementById("bkLog");
+  const st = document.getElementById("bkStatus");
+  log.innerHTML = "";
+  if (!payload.time || !payload.customerName || !payload.phone) {
+    st.textContent = "400 VALIDATION_ERROR";
+    logJson(log, "log-err", JSON.stringify({ code: "VALIDATION_ERROR", message: "Pick a slot and enter name & phone" }, null, 2));
+    return;
+  }
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/booking/bookings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await res.json();
+    st.textContent = "HTTP " + res.status;
+    logJson(log, res.ok ? "log-ok" : "log-err", JSON.stringify(data, null, 2));
+  } else {
+    const bk = { id: "bk-" + Date.now().toString(36), ...payload, status: "booked" };
+    sbBookings.push(bk);
+    st.textContent = "201 Created";
+    logJson(log, "log-ok", JSON.stringify({ booking: bk }, null, 2));
+  }
+  await loadBookingView();
+}
+
+async function cancelBooking(id) {
+  const log = document.getElementById("bkLog");
+  const st = document.getElementById("bkStatus");
+  log.innerHTML = "";
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/booking/bookings/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "x-api-key": demoKey } });
+    const data = await res.json();
+    st.textContent = "HTTP " + res.status;
+    logJson(log, "log-warn", JSON.stringify(data, null, 2));
+  } else {
+    const b = sbBookings.find((x) => x.id === id);
+    if (b) b.status = "cancelled";
+    st.textContent = "200 Cancelled";
+    logJson(log, "log-warn", JSON.stringify({ booking: b }, null, 2));
+  }
+  await loadBookingView();
+}
+
+/* Lab 08: InventoryApi */
+async function loadInventoryView() {
+  let items = sbInventory;
+  if (liveApi) {
+    items = await (await fetch(`${liveApi}/inventory/items`)).json();
+  }
+  document.getElementById("invList").innerHTML = items.map((it) => `
+    <div class="row-card">
+      <div><strong>${esc(it.name)}</strong><br><span class="mono" style="font-size:12px;color:var(--muted)">$${it.priceAud} · qty: <strong>${it.quantity}</strong></span></div>
+      <div style="display:flex;gap:6px">
+        <button class="btn sm" type="button" data-inv-id="${it.id}" data-delta="-1">-1 Sale</button>
+        <button class="btn sm" type="button" data-inv-id="${it.id}" data-delta="5">+5 Restock</button>
+      </div>
+    </div>
+  `).join("");
+  const low = items.filter((i) => i.quantity <= 5).sort((a, b) => a.quantity - b.quantity);
+  document.getElementById("invLowList").textContent = low.length ? low.map((i) => `${i.name} (${i.quantity})`).join(" · ") : "All items healthy (> 5)";
+}
+
+async function adjustInventory(id, delta) {
+  const log = document.getElementById("invLog");
+  const st = document.getElementById("invStatus");
+  log.innerHTML = "";
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/inventory/items/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "x-api-key": demoKey },
+      body: JSON.stringify({ delta })
+    });
+    const data = await res.json();
+    st.textContent = "HTTP " + res.status;
+    logJson(log, res.ok ? "log-ok" : "log-err", JSON.stringify(data, null, 2));
+  } else {
+    const it = sbInventory.find((x) => x.id === id);
+    if (!it) return;
+    if (it.quantity + delta < 0) {
+      st.textContent = "409 insufficient-stock";
+      logJson(log, "log-err", JSON.stringify({ error: "insufficient-stock" }));
+      return;
+    }
+    const before = it.quantity;
+    it.quantity += delta;
+    st.textContent = "200 Adjusted";
+    logJson(log, "log-ok", JSON.stringify(it, null, 2));
+    if (before > 5 && it.quantity <= 5) {
+      logJson(log, "log-warn", `⚡ Low-stock webhook triggered! ${it.name} dropped to ${it.quantity} (≤ 5)`);
+    }
+  }
+  await loadInventoryView();
+}
+
+async function downloadCsv() {
+  let csv = "id,name,quantity,priceAud\n" + sbInventory.map((i) => `${i.id},"${i.name}",${i.quantity},${i.priceAud}`).join("\n");
+  if (liveApi) csv = await (await fetch(`${liveApi}/inventory/export.csv`)).text();
+  const blob = new Blob([csv], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "ponds-and-pine-inventory.csv";
+  a.click();
+  document.getElementById("invStatus").textContent = "CSV Downloaded";
+  document.getElementById("invLog").textContent = csv;
+}
+
+/* Lab 09: TaskApi */
+async function loadTasksView() {
+  const statusF = document.getElementById("tskFilterStatus").value;
+  const prioF = document.getElementById("tskFilterPrio").value;
+  let tasks = [];
+  if (liveApi) {
+    const qs = new URLSearchParams();
+    if (statusF) qs.set("status", statusF);
+    if (prioF) qs.set("priority", prioF);
+    tasks = await (await fetch(`${liveApi}/tasks/tasks?${qs.toString()}`)).json();
+  } else {
+    const rank = { high: 0, medium: 1, low: 2 };
+    tasks = sbTasks
+      .filter((t) => (!statusF || t.status === statusF) && (!prioF || t.priority === prioF))
+      .sort((a, b) => {
+        if (a.dueDate && !b.dueDate) return -1;
+        if (!a.dueDate && b.dueDate) return 1;
+        if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        return (rank[a.priority] ?? 9) - (rank[b.priority] ?? 9);
+      });
+  }
+  document.getElementById("tskList").innerHTML = tasks.map((t) => `
+    <div class="row-card">
+      <div><strong>${esc(t.title)}</strong><br><span class="mono" style="font-size:12px;color:var(--muted)">due: ${esc(t.dueDate || "no deadline")} · ${esc(t.priority)} · ${esc(t.status)}</span></div>
+    </div>
+  `).join("");
+}
+
+function isRealIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+async function addTask() {
+  const title = document.getElementById("tskTitle").value.trim();
+  const dueDate = document.getElementById("tskDue").value.trim() || null;
+  const priority = document.getElementById("tskPrio").value;
+  const log = document.getElementById("tskLog");
+  const st = document.getElementById("tskStatus");
+  log.innerHTML = "";
+
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/tasks/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, dueDate, priority, status: "todo" })
+    });
+    const data = await res.json();
+    st.textContent = "HTTP " + res.status;
+    logJson(log, res.ok ? "log-ok" : "log-err", JSON.stringify(data, null, 2));
+  } else {
+    const errs = [];
+    if (!title) errs.push("title must be a non-empty string");
+    if (dueDate && !isRealIsoDate(dueDate)) errs.push("dueDate must be a valid calendar date (YYYY-MM-DD)");
+    if (errs.length) {
+      st.textContent = "422 Validation Failed";
+      logJson(log, "log-err", JSON.stringify({ error: "validation failed", details: errs }, null, 2));
+      return;
+    }
+    const created = { id: sbTasks.length + 1, title, dueDate, priority, status: "todo" };
+    sbTasks.push(created);
+    st.textContent = "201 Created";
+    logJson(log, "log-ok", JSON.stringify(created, null, 2));
+  }
+  document.getElementById("tskTitle").value = "";
+  await loadTasksView();
+}
+
+/* Lab 01: Movies */
+async function loadMoviesView() {
+  let list = sbMovies;
+  if (liveApi) list = (await (await fetch(`${liveApi}/movies`)).json()).movies || [];
+  document.getElementById("movList").innerHTML = list.map((m) => `
+    <div class="row-card">
+      <div><strong>${esc(m.title)}</strong> ★ ${m.averageRating}<br><span style="font-size:12.5px;color:var(--muted)">${esc(m.description)}</span></div>
+      <button class="btn sm" type="button" data-rate-mov="${m.id}">+ Rate 5★</button>
+    </div>
+  `).join("");
+}
+
+async function addMovie() {
+  const title = document.getElementById("movTitle").value.trim();
+  const description = document.getElementById("movDesc").value.trim();
+  const log = document.getElementById("movLog");
+  if (!title) return;
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/movies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, description }) });
+    log.textContent = JSON.stringify(await res.json(), null, 2);
+  } else {
+    const m = { id: sbMovies.length + 1, title, description: description || "Added in showcase", averageRating: 0, reviews: [] };
+    sbMovies.push(m);
+    log.textContent = JSON.stringify({ movie: m }, null, 2);
+  }
+  document.getElementById("movTitle").value = "";
+  await loadMoviesView();
+}
+
+async function rateMovie(id) {
+  const log = document.getElementById("movLog");
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/movies/${id}/reviews`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "Great!", rating: 5 }) });
+    log.textContent = JSON.stringify(await res.json(), null, 2);
+  } else {
+    const m = sbMovies.find((x) => x.id === id);
+    if (m) {
+      m.reviews.push({ content: "Great!", rating: 5 });
+      m.averageRating = Number((m.reviews.reduce((a, r) => a + r.rating, 0) / m.reviews.length).toFixed(2));
+      log.textContent = JSON.stringify({ movie: m }, null, 2);
+    }
+  }
+  await loadMoviesView();
+}
+
+/* Lab 00: Safe Error Demo */
+async function triggerSafeError(kind) {
+  const log = document.getElementById("errLog");
+  const st = document.getElementById("errStatus");
+  if (liveApi) {
+    const res = await fetch(`${liveApi}/best-practices/error-demo?type=${encodeURIComponent(kind)}`);
+    st.textContent = "HTTP " + res.status;
+    log.textContent = JSON.stringify(await res.json(), null, 2);
+    return;
+  }
+  const cid = (crypto.randomUUID ? crypto.randomUUID() : "cid-" + Date.now());
+  const samples = {
+    validation: { status: 400, body: { code: "VALIDATION_ERROR", message: "Request validation failed", correlationId: cid, details: [{ field: "email", issue: "must be a valid email address" }] } },
+    not_found: { status: 404, body: { code: "RESOURCE_NOT_FOUND", message: "Requested record does not exist", correlationId: cid } },
+    internal: { status: 500, body: { code: "INTERNAL_ERROR", message: "An unexpected error occurred. Quote the correlationId if contacting support.", correlationId: cid } }
+  };
+  const pick = samples[kind] || samples.validation;
+  st.textContent = "HTTP " + pick.status;
+  log.textContent = JSON.stringify(pick.body, null, 2);
+}
+
+// Event wiring
+document.getElementById("searchInput").addEventListener("input", renderProjects);
+document.getElementById("filterPills").addEventListener("click", (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  document.querySelectorAll("#filterPills .pill").forEach((b) => b.classList.remove("active"));
+  e.target.classList.add("active");
+  activeFilter = e.target.getAttribute("data-filter");
+  renderProjects();
+});
+document.querySelectorAll(".lab-tab").forEach((t) => t.addEventListener("click", () => switchLab(t.getAttribute("data-lab"))));
+document.getElementById("connectNodeBtn").addEventListener("click", () => connectNodeUrl(document.getElementById("nodeApiInput").value));
+
+document.getElementById("bkDate").value = tomorrow;
+document.getElementById("bkSvc").addEventListener("change", loadBookingView);
+document.getElementById("bkDate").addEventListener("change", loadBookingView);
+document.getElementById("bkSlotRow").addEventListener("click", (e) => {
+  if (!e.target.dataset.slot) return;
+  selectedSlot = e.target.dataset.slot;
+  loadBookingView();
+});
+document.getElementById("bkBookBtn").addEventListener("click", createBooking);
+document.getElementById("bkList").addEventListener("click", (e) => {
+  if (e.target.dataset.cancelBk) cancelBooking(e.target.dataset.cancelBk);
+});
+
+document.getElementById("invList").addEventListener("click", (e) => {
+  if (e.target.dataset.invId) adjustInventory(Number(e.target.dataset.invId), Number(e.target.dataset.delta));
+});
+document.getElementById("invCsvBtn").addEventListener("click", downloadCsv);
+
+document.getElementById("tskAddBtn").addEventListener("click", addTask);
+document.getElementById("tskFilterStatus").addEventListener("change", loadTasksView);
+document.getElementById("tskFilterPrio").addEventListener("change", loadTasksView);
+
+document.getElementById("movAddBtn").addEventListener("click", addMovie);
+document.getElementById("movList").addEventListener("click", (e) => {
+  if (e.target.dataset.rateMov) rateMovie(Number(e.target.dataset.rateMov));
+});
+
+document.querySelectorAll("[data-err]").forEach((b) => {
+  b.addEventListener("click", () => triggerSafeError(b.getAttribute("data-err")));
+});
+
+const qApi = new URLSearchParams(window.location.search).get("api") || SHOWCASE_CONFIG.apiBaseUrl;
+if (qApi) {
+  document.getElementById("nodeApiInput").value = qApi;
+  connectNodeUrl(qApi);
+}
+
+renderProjects();
+loadBookingView();
+loadInventoryView();
+loadTasksView();
+loadMoviesView();
+</script>
+</body>
+</html>
