@@ -22,6 +22,7 @@
 //   a human to inspect, not silently overwritten).
 // - The store owns the shape: only plain JSON-serialisable booking
 //   objects go in, so what is saved is exactly what is loaded.
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultDataDir } from "./config.js";
@@ -53,7 +54,7 @@ export function loadBookings(dataDir = defaultDataDir()) {
 export function saveBookings(bookings, dataDir = defaultDataDir()) {
   const file = dataFile(dataDir);
   mkdirSync(dataDir, { recursive: true });
-  const tmpFile = `${file}.tmp`;
+  const tmpFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmpFile, JSON.stringify(bookings, null, 2));
   renameSync(tmpFile, file); // atomic on the same filesystem
 }

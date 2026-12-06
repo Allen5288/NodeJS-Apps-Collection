@@ -8,32 +8,32 @@
 // fail validation before auth is ever reached.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const DATA_FILE = fileURLToPath(new URL("../data/bookings.json", import.meta.url));
 const API_KEY = "test-key-salon-2026";
 const DATE = "2027-02-10";
 
-// Fresh store for this file: a leftover bookings file from an
-// interrupted run would load stale bookings and change the answers.
-rmSync(DATA_FILE, { force: true });
 process.env.BOOKING_API_KEY = API_KEY;
 
+const { loadConfig } = await import("../src/config.js");
 const { createServer } = await import("../src/server.js");
 
+let dataDir;
 let server;
 let base;
 
 test.before(async () => {
-  server = createServer();
+  dataDir = mkdtempSync(join(tmpdir(), "bookingapi-auth-test-"));
+  server = createServer(loadConfig({ BOOKING_DATA_DIR: dataDir, BOOKING_API_KEY: API_KEY }));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
-  rmSync(DATA_FILE, { force: true });
+  rmSync(dataDir, { recursive: true, force: true });
 });
 
 async function book(date = DATE, time = "10:00") {
