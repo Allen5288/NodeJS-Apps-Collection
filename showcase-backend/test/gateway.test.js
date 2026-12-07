@@ -49,6 +49,12 @@ test("GET /health, /api/meta, and CORS preflight", async () => {
     const body = await health.json();
     assert.equal(body.status, "ok");
 
+    const untrusted = await fetch(`${ctx.baseUrl}/health`, {
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(untrusted.status, 200);
+    assert.equal(untrusted.headers.get("access-control-allow-origin"), null);
+
     const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
     assert.ok(meta.demoApiKey);
   } finally {
