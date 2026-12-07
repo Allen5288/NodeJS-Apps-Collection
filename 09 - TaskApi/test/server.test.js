@@ -12,11 +12,13 @@ import path from 'node:path';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 
+const TEST_KEY = 'test-key';
+
 function withServer(fn) {
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskapi-test-'));
     const store = new Store(path.join(dir, 'tasks.json'));
-    const server = createServer(store);
+    const server = createServer(store, { apiKey: TEST_KEY });
     await new Promise((resolve) => server.listen(0, resolve));
     const base = `http://localhost:${server.address().port}`;
     try {
@@ -28,19 +30,25 @@ function withServer(fn) {
   };
 }
 
-const postTask = (base, body) =>
-  fetch(`${base}/tasks`, {
+const postTask = (base, body, { key = TEST_KEY } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key !== null) headers['x-api-key'] = key;
+  return fetch(`${base}/tasks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
+};
 
-const postRaw = (base, raw) =>
-  fetch(`${base}/tasks`, {
+const postRaw = (base, raw, { key = TEST_KEY } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key !== null) headers['x-api-key'] = key;
+  return fetch(`${base}/tasks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: raw,
   });
+};
 
 test('GET /health returns ok', withServer(async (base) => {
   const res = await fetch(`${base}/health`);
