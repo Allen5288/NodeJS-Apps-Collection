@@ -30,11 +30,13 @@ const isoDay = (offset) => {
   return d.toISOString().slice(0, 10);
 };
 
+const TEST_KEY = 'test-key';
+
 function withServer(fn) {
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskapi-test-'));
     const store = new Store(path.join(dir, 'tasks.json'));
-    const server = createServer(store);
+    const server = createServer(store, { apiKey: TEST_KEY });
     await new Promise((resolve) => server.listen(0, resolve));
     const base = `http://localhost:${server.address().port}`;
     try {
@@ -46,26 +48,35 @@ function withServer(fn) {
   };
 }
 
-const postTask = (base, body) =>
-  fetch(`${base}/tasks`, {
+const postTask = (base, body, { key = TEST_KEY } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key !== null) headers['x-api-key'] = key;
+  return fetch(`${base}/tasks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
+};
 
-const patchTask = (base, id, body) =>
-  fetch(`${base}/tasks/${id}`, {
+const patchTask = (base, id, body, { key = TEST_KEY } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key !== null) headers['x-api-key'] = key;
+  return fetch(`${base}/tasks/${id}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
+};
 
-const patchRaw = (base, id, raw) =>
-  fetch(`${base}/tasks/${id}`, {
+const patchRaw = (base, id, raw, { key = TEST_KEY } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (key !== null) headers['x-api-key'] = key;
+  return fetch(`${base}/tasks/${id}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: raw,
   });
+};
 
 // --- State machine (unit) ---
 
