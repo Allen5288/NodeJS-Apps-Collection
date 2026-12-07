@@ -14,15 +14,25 @@
 // /tasks/overdue lists jobs past their due date, and every task
 // response carries the derived overdue / daysOverdue fields.
 
+// Day 4 (commit 4 of 5): API key auth (src/auth.js) — POST /tasks
+// and PATCH /tasks/:id need the key in the `x-api-key` header
+// (401 when it is missing or wrong, checked before the body is
+// read). Reads stay public, same pattern as the InventoryApi case.
+
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { validateNewTask, validateStatusChange, PRIORITIES, STATUSES } from './validate.js';
+import { apiKeyFromEnv, isValidKey } from './auth.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'tasks.json');
 
-function createServer(store = new Store(DATA_FILE)) {
+function createServer(store = new Store(DATA_FILE), options = {}) {
+  // The key can be injected (the tests pass a known key) or read
+  // from the environment; when neither is set, auth.js supplies
+  // the documented dev default.
+  const apiKey = options.apiKey || apiKeyFromEnv();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const send = (status, body) => {
@@ -42,6 +52,18 @@ function createServer(store = new Store(DATA_FILE)) {
           }
         });
       });
+
+    // Writes need the key in the `x-api-key` header. A missing or
+    // wrong key is 401, and the check runs before the body is read —
+    // there is no point parsing a request that is not authorised.
+    // Reads never call this, so they stay public.
+    const requireAuth = () => {
+      if (!isValidKey(req.headers['x-api-key'], apiKey)) {
+        send(401, { error: 'missing or invalid API key (x-api-key header)' });
+        return false;
+      }
+      return true;
+    };
 
     // GET /health — the liveness check.
     if (req.method === 'GET' && url.pathname === '/health') {
@@ -101,8 +123,10 @@ function createServer(store = new Store(DATA_FILE)) {
     // dueDate defaults to null (no deadline), priority to "medium",
     // status to "todo". A body that fails validation is a 422 with
     // a details array, so the client can fix the request instead
-    // of guessing what was wrong.
+    // of guessing what was wrong. A write, so the API key is
+    // checked first — before the body is read.
     if (req.method === 'POST' && url.pathname === '/tasks') {
+      if (!requireAuth()) return;
       return readBody()
         .then((body) => {
           const details = validateNewTask(body);
@@ -128,9 +152,11 @@ function createServer(store = new Store(DATA_FILE)) {
     // asks for an illegal move (skipping a step, going backwards
     // other than reopening a done job) is a 409 naming the allowed
     // next states; a malformed body is a 422 with details; an
-    // unknown id is a 404.
+    // unknown id is a 404. A write, so the API key is checked
+    // first — before the body is read.
     const patchMatch = req.method === 'PATCH' && url.pathname.match(/^\/tasks\/(\d+)$/);
     if (patchMatch) {
+      if (!requireAuth()) return;
       return readBody()
         .then((body) => {
           const details = validateStatusChange(body);
