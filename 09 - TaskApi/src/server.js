@@ -19,12 +19,22 @@
 // (401 when it is missing or wrong, checked before the body is
 // read). Reads stay public, same pattern as the InventoryApi case.
 
+// Day 5 (commit 5 of 5 — case finished): GET /summary (the
+// morning numbers, src/summary.js) and GET /export.csv (the
+// week's jobs as a CSV file, src/csv.js, same filters as the
+// list). Both are reads, so they need no API key. The list
+// filters are parsed once, in parseListFilters, and shared by
+// GET /tasks and GET /export.csv — one validation, so the two
+// endpoints can never disagree about what ?status=todo means.
+
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { validateNewTask, validateStatusChange, PRIORITIES, STATUSES } from './validate.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
+import { summarize } from './summary.js';
+import { tasksToCsv } from './csv.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'tasks.json');
 
@@ -38,6 +48,10 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
+    };
+    const sendCsv = (csv) => {
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8' });
+      res.end(csv);
     };
     const readBody = () =>
       new Promise((resolve, reject) => {
@@ -70,36 +84,48 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       return send(200, { status: 'ok' });
     }
 
-    // GET /tasks — the job list, sorted by due date (no deadline
-    // last), then priority high first, then id. ?status= and
-    // ?priority= filter by exact match against the same lists the
-    // validator uses; ?overdue=true lists only jobs past their
-    // due date (and not done), ?overdue=false the rest. An
-    // invalid filter value is a 400 naming the bad value and what
-    // is allowed, so the client can fix the query instead of
-    // getting a silently empty list. Every task carries the
-    // derived overdue / daysOverdue fields.
-    if (req.method === 'GET' && url.pathname === '/tasks') {
+    // The list filters, shared by GET /tasks and GET /export.csv:
+    // ?status= and ?priority= filter by exact match against the
+    // same lists the validator uses; ?overdue=true lists only jobs
+    // past their due date (and not done), ?overdue=false the rest.
+    // An invalid filter value is a 400 naming the bad value and
+    // what is allowed, so the client can fix the query instead of
+    // getting a silently empty list — or, for the export, a file
+    // that quietly leaves jobs out. Returns { filters } on
+    // success, or sends the 400 and returns null.
+    const parseListFilters = () => {
       const status = url.searchParams.get('status') ?? undefined;
       const priority = url.searchParams.get('priority') ?? undefined;
       const overdueRaw = url.searchParams.get('overdue') ?? undefined;
       if (status !== undefined && !STATUSES.includes(status)) {
-        return send(400, {
+        send(400, {
           error: `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
         });
+        return null;
       }
       if (priority !== undefined && !PRIORITIES.includes(priority)) {
-        return send(400, {
+        send(400, {
           error: `invalid priority: ${priority} (must be one of: ${PRIORITIES.join(', ')})`,
         });
+        return null;
       }
       if (overdueRaw !== undefined && overdueRaw !== 'true' && overdueRaw !== 'false') {
-        return send(400, {
+        send(400, {
           error: `invalid overdue: ${overdueRaw} (must be true or false)`,
         });
+        return null;
       }
       const overdue = overdueRaw === undefined ? undefined : overdueRaw === 'true';
-      return send(200, store.list({ status, priority, overdue }));
+      return { status, priority, overdue };
+    };
+
+    // GET /tasks — the job list, sorted by due date (no deadline
+    // last), then priority high first, then id. Every task carries
+    // the derived overdue / daysOverdue fields.
+    if (req.method === 'GET' && url.pathname === '/tasks') {
+      const filters = parseListFilters();
+      if (filters === null) return;
+      return send(200, store.list(filters));
     }
 
     // GET /tasks/overdue — the morning "what am I late on" list:
@@ -109,6 +135,27 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
     // never match it — the order is belt and braces).
     if (req.method === 'GET' && url.pathname === '/tasks/overdue') {
       return send(200, store.list({ overdue: true }));
+    }
+
+    // GET /summary — the morning numbers for the whole list:
+    // total, counts by status and by priority, how many are
+    // overdue, and how many fall due today. Overdue is the same
+    // read-time fact the list uses, so the number here always
+    // agrees with GET /tasks?overdue=true. A read, so no key.
+    if (req.method === 'GET' && url.pathname === '/summary') {
+      return send(200, summarize(store.list()));
+    }
+
+    // GET /export.csv — the job list as a CSV file, in the same
+    // read order as GET /tasks, with the same filters (?status=,
+    // ?priority=, ?overdue=) and the same 400s for bad values, so
+    // the file can never quietly leave jobs out. A read, so no
+    // key. Content-Type text/csv, so a browser offers it as a
+    // download instead of showing it as a page.
+    if (req.method === 'GET' && url.pathname === '/export.csv') {
+      const filters = parseListFilters();
+      if (filters === null) return;
+      return sendCsv(tasksToCsv(store.list(filters)));
     }
 
     // GET /tasks/:id — one job, or 404 when the id is unknown.

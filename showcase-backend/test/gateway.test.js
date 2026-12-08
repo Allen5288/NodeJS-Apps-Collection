@@ -139,16 +139,29 @@ test("Mounted 09 TaskApi lists seeded tasks and validates new task", async () =>
     const listBody = await listRes.json();
     assert.ok(Array.isArray(listBody) && listBody.length >= 3);
 
-    const badRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
+    // Writes need the demo key (the gateway mounts TaskApi with
+    // the same DEMO_KEY as InventoryApi, via /api/meta). A keyless
+    // write is 401 before the body is even read — that is the
+    // TaskApi auth from day 4, not a validation failure — so the
+    // 422 check below sends the key to reach validation.
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const keylessRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "No key job", dueDate: "2026-12-22", priority: "high" }),
+    });
+    assert.equal(keylessRes.status, 401);
+
+    const badRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
       body: JSON.stringify({ title: "Bad date job", dueDate: "2026-02-30", priority: "high" }),
     });
     assert.equal(badRes.status, 422);
 
     const goodRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
       body: JSON.stringify({ title: "Test switchboard job", dueDate: "2026-12-22", priority: "high" }),
     });
     assert.equal(goodRes.status, 201);

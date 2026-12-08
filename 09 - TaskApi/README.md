@@ -41,6 +41,15 @@ in the van.
   URL cannot mark jobs done or invent work that was never
   booked. Reading the list stays public — the morning list is
   read on the trader's own laptop.
+- The morning numbers in one call: `GET /summary` gives the
+  total, counts by status and priority, how many are overdue
+  and how many fall due today — the trader sees the shape of
+  the week without counting the list by hand.
+- The week's jobs as a file: `GET /export.csv` downloads the
+  list as a spreadsheet-ready CSV, with the same filters as
+  the list, so the trader can send the week's jobs to the
+  accountant without retyping them — and a job title with a
+  comma in it stays in one column.
 
 ## 2026-12-07 — Day 3: status transitions + overdue
 
@@ -90,6 +99,58 @@ tests. Note: the day-3 log said 47 tests, but the suite on main
 held 57 (16 server + 10 filter + 31 transition — the day-3
 count forgot the filter file); 57 + 17 new = 74 `node --test`.
 
+## 2026-12-09 — Day 5: summary + CSV export (CASE FINISHED)
+
+`src/summary.js` (new) and `src/csv.js` (new) hold the two pure
+rules, so the server only turns HTTP into calls on them — same
+split as `src/validate.js`, `src/transitions.js` and
+`src/auth.js`. `GET /summary` returns the morning numbers for
+the whole list: `total`, `byStatus` (`todo`/`doing`/`done`),
+`byPriority` (`low`/`medium`/`high`), `overdue`, and `dueToday`
+(jobs due today and not done). The buckets always carry all
+three known keys (0 when empty) and always add up to `total` —
+a status the API never issues still gets counted under its own
+key rather than silently dropped. Overdue is the same read-time
+fact the list uses, so the number here always agrees with
+`GET /tasks?overdue=true`. `GET /export.csv` downloads the list
+as CSV (header `id,title,dueDate,priority,status,overdue,
+daysOverdue,createdAt,updatedAt`, rows in the same read order
+as `GET /tasks`), with the same `?status=`/`?priority=`/
+`?overdue=` filters and the same 400s for bad values — parsed
+once, in `parseListFilters` in `src/server.js`, and shared by
+both endpoints, so the file can never quietly leave jobs out.
+Escaping follows RFC 4180: a field with a comma, quote or line
+break is double-quoted, an inner quote is doubled, and a null
+due date exports as an empty field — a title like "Rewire
+kitchen, incl. oven circuit" stays in one column. Both are
+reads, so they need no API key. Tests: 16 new in
+`test/summary.test.js` (4 `summarize` + 4 CSV unit tests, 8
+HTTP tests incl. summary-agrees-with-list and filter parity);
+74 + 16 = 90 `node --test`. The gateway test that broke on
+day 4 is fixed in the same change (see below).
+
+**Gateway test fix (same change):** day 4's API key auth broke
+the showcase gateway's TaskApi subtest — a keyless POST now
+returns 401 before the body is read, so the test's "bad date"
+POST expected 422 and got 401. Two changes, both in
+`showcase-backend/`: `server.js` now mounts TaskApi with the
+same demo key as InventoryApi (`createTaskServer(taskStore,
+{ apiKey: DEMO_KEY })`, so the key `GET /api/meta` publishes
+actually works for TaskApi writes too), and `test/
+gateway.test.js` sends that key on its POSTs — the bad-date
+POST gets its 422 again, the good POST its 201 — plus a new
+keyless-POST-returns-401 assertion, so the auth behaviour is
+locked in at gateway level. Gateway suite: 6/6
+`node --test test/gateway.test.js`.
+
+**Case finished.** TaskApi does the job end to end for the
+sole-trader electrician: a persistent job list with real dates
+and priorities, a read order that shows what to do first,
+status moves that only go forward (plus reopening), an overdue
+list that is always right, key-gated writes with public reads,
+the morning numbers in one call, and a CSV export for the
+week's jobs. What it still does not do is in "Not yet" below.
+
 ## Endpoints
 
 | Method | Path | What it does |
@@ -97,6 +158,8 @@ count forgot the filter file); 57 + 17 new = 74 `node --test`.
 |GET|`/health`|Liveness check — `{ "status": "ok" }`|
 |GET|`/tasks`|List tasks, sorted by due date (no deadline last), then priority high first, then id. Filter with `?status=` (`todo`, `doing`, `done`) and/or `?priority=` (`low`, `medium`, `high`) and/or `?overdue=true|false` — an invalid filter value is a 400 naming the bad value and the allowed values. Every task carries `overdue` and `daysOverdue`|
 |GET|`/tasks/overdue`|Only jobs past their due date and not done, in the same read order as `GET /tasks`|
+|GET|`/summary`|The morning numbers: `total`, counts by status and by priority, `overdue`, and `dueToday` (jobs due today and not done). Needs no key|
+|GET|`/export.csv`|The job list as a CSV file, same read order and same `?status=`/`?priority=`/`?overdue=` filters as `GET /tasks`. Needs no key|
 |GET|`/tasks/:id`|One task, or 404 when the id is unknown|
 |POST|`/tasks`|Add a task — body { title, dueDate?, priority?, status? }. Needs the API key (see below)|
 |PATCH|`/tasks/:id`|Move a task one step — body { status } only. Legal: `todo` → `doing` → `done`, plus `done` → `todo` (reopen). An illegal move is a 409 naming the allowed next status; a bad body is a 422; an unknown id is a 404. Needs the API key (see below)|
@@ -114,13 +177,13 @@ for a job) is how jobs lose their deadline.
 
 `POST /tasks` and `PATCH /tasks/:id` need the key in the
 `x-api-key` header; a missing or wrong key is a 401. Reads
-(`GET /health`, `/tasks`, `/tasks/:id`, `/tasks/overdue`) need
-no key. The key comes from `TASK_API_KEY`; without it the
+(`GET /health`, `/tasks`, `/tasks/:id`, `/tasks/overdue`,
+`/summary`, `/export.csv`) need no key. The key comes from `TASK_API_KEY`; without it the
 server uses the dev default `dev-key-change-me` — set
 `TASK_API_KEY` before the API is reachable from anywhere but
 localhost.
 
-## Run it (day 4 — API key auth)
+## Run it (day 5 — summary + export, case finished)
 
 ```bash
 cd "09 - TaskApi"
@@ -141,11 +204,14 @@ curl -X PATCH http://localhost:3001/tasks/1 -H "Content-Type: application/json" 
   -d '{"status": "doing"}'
 curl http://localhost:3001/tasks/overdue
 curl "http://localhost:3001/tasks?overdue=true"
+curl http://localhost:3001/summary
+curl http://localhost:3001/export.csv
+curl "http://localhost:3001/export.csv?status=todo&priority=high"
 ```
 
 ```bash
 cd "09 - TaskApi"
-node --test                    # 74 tests
+node --test                    # 90 tests
 ```
 
 Node's built-in `http` module only (no framework, no Express),
@@ -174,7 +240,9 @@ task list is the trader's own data, not part of the repo.
    (status only, illegal move is a 409 naming the allowed next
    status); `GET /tasks/overdue` and `?overdue=true|false` on
    `GET /tasks`; every task response carries `overdue` and
-   `daysOverdue`. Tests: 16 + 31 new = 47 `node --test`.
+   `daysOverdue`. Tests: 16 + 10 filter + 31 new = 57
+   `node --test` (the day-3 log said 47, but it forgot the
+   filter file — corrected here 2026-12-09).
 4. **Validation + API key auth (done 2026-12-08):**
    `src/auth.js` (new) — writes (`POST /tasks`, `PATCH
    /tasks/:id`) need the key in the `x-api-key` header (401
@@ -183,12 +251,20 @@ task list is the trader's own data, not part of the repo.
    `dev-key-change-me`; constant-time comparison
    (`crypto.timingSafeEqual`). Tests: 57 + 17 new = 74
    `node --test`.
-5. **Summary + export:** `GET /summary` (counts by status,
-   overdue count) and `GET /export.csv` for the week's jobs.
+5. **Summary + export (done 2026-12-09):**
+   `src/summary.js` (new) — `GET /summary` (total, counts by
+   status and priority, overdue, due today); `src/csv.js`
+   (new) — `GET /export.csv` (same filters and read order as
+   `GET /tasks`, RFC 4180 escaping); list filters parsed once
+   and shared by both endpoints. Both are reads, no key.
+   Gateway fix in the same change: TaskApi mounted with the
+   same demo key as InventoryApi, gateway test sends the key
+   (bad date → 422, good → 201) plus a keyless-POST-returns-401
+   assertion. Tests: 74 + 16 new = 90 `node --test`; gateway
+   6/6 `node --test test/gateway.test.js`.
    **CASE FINISHED.**
 
 ## Not yet
 
 - No way to delete a task, or edit its title/due date (day 3
   added status changes only).
-- No summary or CSV export (day 5).

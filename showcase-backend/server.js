@@ -181,7 +181,7 @@ export function createShowcaseServer(options = {}) {
   const { bookingDir, inventoryStore, taskStore } = seedSubStores(dataRoot);
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
-  const taskServer = createTaskServer(taskStore);
+  const taskServer = createTaskServer(taskStore, { apiKey: DEMO_KEY });
 
   let bookingCreates = 0;
 
