@@ -51,6 +51,10 @@ Stock ledger for Ponds & Pine homewares with audit trail, low-stock threshold al
 
 Sole-trader electrician job list with strict `YYYY-MM-DD` calendar validation, priority sorting, and durable `fsync` atomic saves.
 
+### 10. [QuoteApi](./10%20-%20QuoteApi/README.md)
+
+Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer cents, expiry dates, `x-api-key` auth on writes, and durable JSON persistence.
+
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
 Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, and `09 - TaskApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
