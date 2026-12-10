@@ -12,7 +12,13 @@
 // wrong.
 
 const QUOTE_FIELDS = ['customerName', 'jobDescription', 'lineItems', 'expiryDate'];
-const STATUSES = ['draft', 'accepted', 'declined'];
+// Every status a read can report. `expired` is in the list
+// because GET /quotes?status=expired must work — but it is a
+// read-time status (derived from the expiry date, see
+// src/transitions.js), never one a client can create or set:
+// POST always creates `draft`, and PATCH only accepts
+// `accepted` or `declined` (SETTABLE_STATUSES below).
+const STATUSES = ['draft', 'accepted', 'declined', 'expired'];
 
 // Today as a UTC calendar date, YYYY-MM-DD. All date comparisons
 // in this case are calendar dates, never instants: a quote
@@ -122,7 +128,31 @@ function validateNewQuote(body, today = todayString()) {
   return details;
 }
 
+// The only statuses PATCH /quotes/:id may set. `draft` is not
+// settable — a quote is born draft and never goes back — and
+// `expired` is not settable either: expiry is derived from the
+// expiry date (src/transitions.js), not something the plumber
+// types in. So the only legal PATCH body is exactly
+// { status: "accepted" } or { status: "declined" }, and anything
+// else — a missing status, an extra field, a status the machine
+// does not allow as a target — is a 422.
+const SETTABLE_STATUSES = ['accepted', 'declined'];
+
+function validateStatusChange(body) {
+  const details = [];
+  if (!isPlainObject(body)) return ['body must be a JSON object'];
+  for (const field of unknownFields(body, ['status'])) {
+    details.push(`unknown field: ${field}`);
+  }
+  if (body.status === undefined) {
+    details.push('status is required');
+  } else if (!SETTABLE_STATUSES.includes(body.status)) {
+    details.push(`status must be one of: ${SETTABLE_STATUSES.join(', ')}`);
+  }
+  return details;
+}
+
 // Exported so the server can validate the GET /quotes query
 // filter against the same list — one source of truth, so a
 // status the validator accepts is never one the filter rejects.
-export { validateNewQuote, isValidDate, isFutureDate, todayString, STATUSES };
+export { validateNewQuote, validateStatusChange, isValidDate, isFutureDate, todayString, STATUSES, SETTABLE_STATUSES };

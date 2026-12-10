@@ -10,10 +10,19 @@
 // and stored on the quote: a quote's price is a fact agreed at
 // creation, not something recomputed (and possibly changed) on
 // every read.
+// Reads report the *effective* status (src/transitions.js): a
+// stored `draft` whose expiry date has passed reads as `expired`
+// on every get and list, so the book is never wrong about
+// whether a quote is still live, even before the sweep has run.
+// The stored status only changes through updateStatus() or
+// sweepExpired(), both of which save — so the file and the read
+// agree after either one runs.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeTotals } from './totals.js';
+import { todayString } from './validate.js';
+import { canTransition, effectiveStatus, expiredDraftIds } from './transitions.js';
 
 // Corruption rule: a corrupt file must never wipe the plumber's
 // data. If the file cannot be parsed we start EMPTY (the API keeps
@@ -81,19 +90,29 @@ class Store {
     return this.quotes.reduce((max, quote) => Math.max(max, quote.id), 0) + 1;
   }
 
-  // List quotes, optionally filtered by exact status, in the
-  // order the plumber reads them: expiry date ascending (the
+  // The quote as a read should see it: a copy, with the stored
+  // status replaced by the effective one — a draft past its
+  // expiry reads as `expired`. The stored row is never mutated
+  // by a read; only updateStatus() and sweepExpired() change it.
+  present(quote, today = todayString()) {
+    return { ...quote, status: effectiveStatus(quote, today) };
+  }
+
+  // List quotes, optionally filtered by exact (effective) status,
+  // in the order the plumber reads them: expiry date ascending (the
   // quote running out soonest first), then id. list() with no
   // args returns every quote in that order. Expiry dates are
   // validated YYYY-MM-DD, so plain string comparison is
   // chronological. Sorting happens here, at list time — add()
   // appends in creation order, so the stored file stays a plain
   // append log and the read order is a presentation choice, not
-  // storage.
-  list(filters = {}) {
+  // storage. The filter sees the effective status, so
+  // ?status=expired finds the drafts whose date has passed and
+  // ?status=draft no longer lists them.
+  list(filters = {}, today = todayString()) {
     const { status } = filters;
     return this.quotes
-      .filter((quote) => (status === undefined || quote.status === status))
+      .filter((quote) => (status === undefined || effectiveStatus(quote, today) === status))
       .slice()
       .sort((a, b) => {
         if (a.expiryDate !== b.expiryDate) {
@@ -101,19 +120,19 @@ class Store {
         }
         return a.id - b.id;
       })
-      .map((quote) => ({ ...quote }));
+      .map((quote) => this.present(quote, today));
   }
 
-  get(id) {
+  get(id, today = todayString()) {
     const quote = this.quotes.find((row) => row.id === id);
-    return quote ? { ...quote } : null;
+    return quote ? this.present(quote, today) : null;
   }
 
   // Create a quote. The totals are computed here, from the line
   // items, and stored on the quote — subtotalCents, gstCents and
   // totalCents are facts of the quote, not of the read. The
-  // status is always "draft": accepting or declining is a day 2
-  // endpoint, and a quote that starts life already accepted was
+  // status is always "draft": accepting or declining is a
+  // PATCH, and a quote that starts life already accepted was
   // never really quoted. Line items are stored trimmed, so
   // "  Tap washer  " and "Tap washer" are the same line.
   add({ customerName, jobDescription, lineItems, expiryDate }) {
@@ -139,6 +158,55 @@ class Store {
     this.quotes.push(quote);
     this.save();
     return { ...quote };
+  }
+
+  // Move a quote `draft` -> `accepted` or `declined`, the only
+  // moves the state machine allows (src/transitions.js). Returns
+  // the updated quote, or null when the id does not exist. An
+  // illegal move — accepting an already-accepted quote, declining
+  // a declined one, or accepting a draft whose expiry has passed
+  // (it reads as `expired`, which is terminal) — throws an Error
+  // with code INVALID_TRANSITION, which the server turns into a
+  // 409. The caller validates the target status first
+  // (validateStatusChange); this method enforces the move.
+  updateStatus(id, to, today = todayString()) {
+    const quote = this.quotes.find((row) => row.id === id);
+    if (!quote) return null;
+    const from = effectiveStatus(quote, today);
+    if (!canTransition(from, to)) {
+      const err = new Error(`cannot move quote from ${from} to ${to}`);
+      err.code = 'INVALID_TRANSITION';
+      throw err;
+    }
+    quote.status = to;
+    quote.updatedAt = new Date().toISOString();
+    this.save();
+    return this.present(quote, today);
+  }
+
+  // The expiry job: mark every stored draft past its expiry date
+  // as `expired`, in one save, and report what it did. Reads
+  // already report those quotes as expired (see present()), so
+  // the sweep changes no answer — it makes the file match what
+  // reads already say, so anything reading the JSON directly sees
+  // the same book. Returns { expiredCount, expiredIds }. The
+  // server runs this once at startup; a scheduler would call it
+  // on a timer instead. Accepted and declined quotes are never
+  // touched: a customer who accepted while the quote was live
+  // keeps an accepted quote.
+  sweepExpired(today = todayString()) {
+    const ids = expiredDraftIds(this.quotes, today);
+    if (ids.length === 0) return { expiredCount: 0, expiredIds: [] };
+    const now = new Date().toISOString();
+    const due = new Set(ids);
+    for (const quote of this.quotes) {
+      if (due.has(quote.id)) {
+        quote.status = 'expired';
+        quote.updatedAt = now;
+      }
+    }
+    this.save();
+    return { expiredCount: ids.length, expiredIds: ids };
   }
 }
 

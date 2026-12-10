@@ -17,6 +17,14 @@ back of an invoice that nobody can find a week later.
   calendar date (`YYYY-MM-DD`) strictly in the future, so
   "next week" or 30 February never gets stored and discovered when
   the customer rings to accept.
+- Accept or decline, once only: a quote moves `draft` → `accepted`
+  or `declined` through a state machine, so an accepted quote
+  cannot be un-accepted and a declined one cannot be revived —
+  and a quote past its expiry cannot be accepted late.
+- Expiry that is never a stale answer: a draft past its expiry
+  date reads as `expired` on every list and get, and the startup
+  sweep persists that in the file — the book never claims a dead
+  quote is still live.
 - Quotes survive a restart: quotes live in `data/quotes.json`, so
   the book is still there after the laptop reboots.
 - The soonest expiry reads first: the list is ordered by expiry
@@ -49,12 +57,35 @@ naming what is allowed. Tests: 46 (6 totals, 17 validation,
 8 store, 15 server), all dates computed from "today" so they
 cannot go stale.
 
+## 2026-12-11 — Day 2: accept/decline + expiry job
+
+`src/transitions.js` (new) holds the quote lifecycle, so the
+server and the store never re-implement it: `draft` →
+`accepted` or `declined` only, everything else terminal, and a
+draft past its expiry date reads as `expired`. `PATCH
+/quotes/:id` takes exactly `{ status: "accepted" }` or
+`{ status: "declined" }` and needs the API key; a second move,
+or a move on an expired quote, is a 409 `INVALID_TRANSITION`
+naming the from and to statuses. Accepting never re-prices the
+quote — the totals agreed at creation stand. Expiry is derived
+on read, not stored and hoped: `GET /quotes` and `GET
+/quotes/:id` report a past-due draft as `expired`, and
+`?status=expired` finds it while `?status=draft` excludes it.
+`Store.sweepExpired()` is the expiry job — it persists
+`expired` for past-due drafts in one save and reports
+`{ expiredCount, expiredIds }` — and the server runs it once at
+startup so the file matches what reads already say. An accepted
+quote stays accepted past its expiry: the customer accepted it
+while it was live. Tests: 80 (6 totals, 17 validation, 19
+store, 27 server, 11 transitions), all dates computed from
+"today" so they cannot go stale.
+
 ## 5-day plan
 
-1. **Day 1 — create/list/get + totals** (this commit): POST/GET
+1. **Day 1 — create/list/get + totals** (done): POST/GET
    quotes, GST maths, expiry validation, API key on writes,
    JSON persistence.
-2. **Day 2 — accept/decline + expiry job**: PATCH
+2. **Day 2 — accept/decline + expiry job** (this commit): PATCH
    `/quotes/:id` moves a quote `draft` → `accepted` or
    `declined` (a state machine, like TaskApi's transitions),
    and an expired draft is reported as expired on read.
@@ -88,8 +119,9 @@ on first write).
 | --- | --- | --- | --- |
 | GET | `/health` | — | Liveness check, `{ "status": "ok" }` |
 | POST | `/quotes` | `x-api-key` | Create a quote (status `draft`, totals computed) |
-| GET | `/quotes` | — | List quotes, soonest expiry first; `?status=draft\|accepted\|declined` |
-| GET | `/quotes/:id` | — | One quote, or 404 |
+| GET | `/quotes` | — | List quotes, soonest expiry first; `?status=draft\|accepted\|declined\|expired` |
+| GET | `/quotes/:id` | — | One quote, or 404 (a past-due draft reads as `expired`) |
+| PATCH | `/quotes/:id` | `x-api-key` | Accept or decline: `{ "status": "accepted" \| "declined" }` |
 
 Create body:
 
@@ -109,10 +141,29 @@ Response (201): the quote, with `subtotalCents: 17000`,
 `gstCents: 1700`, `totalCents: 18700`, `status: "draft"`,
 plus `id`, `createdAt` and `updatedAt`.
 
+Accept body:
+
+```json
+{ "status": "accepted" }
+```
+
+Response (200): the quote, with `status: "accepted"` and the
+same totals — accepting does not re-price it. A second move,
+or a move on an expired quote, is a 409:
+
+```json
+{
+  "code": "INVALID_TRANSITION",
+  "message": "cannot move quote from accepted to declined",
+  "correlationId": "…"
+}
+```
+
 Errors are one shape: `{ "code", "message", "correlationId" }`,
 with a `details` array on 422 validation errors. Codes:
 `VALIDATION_ERROR` (400/422), `UNAUTHORIZED` (401),
-`NOT_FOUND` (404), `INVALID_JSON` (400), `INTERNAL_ERROR` (500).
+`NOT_FOUND` (404), `INVALID_TRANSITION` (409),
+`INVALID_JSON` (400), `INTERNAL_ERROR` (500).
 
 ## Honest limits
 
@@ -125,3 +176,10 @@ with a `details` array on 422 validation errors. Codes:
   secret — set `QUOTE_API_KEY` before exposing the API.
 - Single file, single process: `data/quotes.json` is fine for one
   plumber's quote book, not for concurrent writers.
+- The expiry sweep runs once at server startup, not on a timer:
+  a past-due draft is still always reported as `expired` on
+  read, so the book is never wrong — the sweep only persists
+  that in the file. A scheduler would call
+  `Store.sweepExpired()` on a timer instead.
+- No delete endpoint: a quote that was priced stays in the book;
+  decline it or let it expire.

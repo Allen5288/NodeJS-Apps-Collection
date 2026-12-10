@@ -111,3 +111,124 @@ describe('Store', () => {
     assert.equal(fs.readFileSync(file, 'utf8'), '{not json');
   });
 });
+
+describe('Store status transitions', () => {
+  it('moves a draft to accepted and persists it across a reload', () => {
+    const file = path.join(tmpDir, 'quotes.json');
+    const store = new Store(file);
+    const created = store.add(sampleQuote());
+    const updated = store.updateStatus(created.id, 'accepted');
+    assert.equal(updated.status, 'accepted');
+    assert.equal(updated.id, created.id);
+    // Accepting does not re-price the quote.
+    assert.equal(updated.totalCents, 18700);
+    assert.equal(updated.subtotalCents, 17000);
+    const reloaded = new Store(file);
+    assert.equal(reloaded.get(created.id).status, 'accepted');
+  });
+
+  it('moves a draft to declined', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const created = store.add(sampleQuote());
+    const updated = store.updateStatus(created.id, 'declined');
+    assert.equal(updated.status, 'declined');
+    assert.equal(store.get(created.id).status, 'declined');
+  });
+
+  it('returns null when the id does not exist', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    assert.equal(store.updateStatus(999, 'accepted'), null);
+  });
+
+  it('refuses a second transition out of accepted', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const created = store.add(sampleQuote());
+    store.updateStatus(created.id, 'accepted');
+    assert.throws(
+      () => store.updateStatus(created.id, 'declined'),
+      (err) => err.code === 'INVALID_TRANSITION'
+        && /cannot move quote from accepted to declined/.test(err.message),
+    );
+    assert.equal(store.get(created.id).status, 'accepted');
+  });
+
+  it('refuses a second transition out of declined', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const created = store.add(sampleQuote());
+    store.updateStatus(created.id, 'declined');
+    assert.throws(
+      () => store.updateStatus(created.id, 'accepted'),
+      (err) => err.code === 'INVALID_TRANSITION'
+        && /cannot move quote from declined to accepted/.test(err.message),
+    );
+  });
+
+  it('refuses to accept a draft whose expiry has passed', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    // The store itself does not validate dates (validate.js does),
+    // so a past-due draft can be seeded here to test the machine.
+    const created = store.add(sampleQuote({ expiryDate: dateOffset(-2) }));
+    assert.throws(
+      () => store.updateStatus(created.id, 'accepted'),
+      (err) => err.code === 'INVALID_TRANSITION'
+        && /cannot move quote from expired to accepted/.test(err.message),
+    );
+  });
+});
+
+describe('Store expiry', () => {
+  it('reports a past-due draft as expired on get and list', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const pastDue = store.add(sampleQuote({ expiryDate: dateOffset(-2) }));
+    const live = store.add(sampleQuote({ expiryDate: dateOffset(30) }));
+    assert.equal(store.get(pastDue.id).status, 'expired');
+    assert.equal(store.get(live.id).status, 'draft');
+    assert.deepEqual(store.list().map((q) => q.status), ['expired', 'draft']);
+  });
+
+  it('filters by effective status: ?status=expired finds it, ?status=draft excludes it', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    store.add(sampleQuote({ expiryDate: dateOffset(-2) }));
+    store.add(sampleQuote({ expiryDate: dateOffset(30) }));
+    assert.equal(store.list({ status: 'expired' }).length, 1);
+    assert.equal(store.list({ status: 'draft' }).length, 1);
+  });
+
+  it('sweepExpired persists expired and returns the ids', () => {
+    const file = path.join(tmpDir, 'quotes.json');
+    const store = new Store(file);
+    const pastDue = store.add(sampleQuote({ expiryDate: dateOffset(-2) }));
+    store.add(sampleQuote({ expiryDate: dateOffset(30) }));
+    const result = store.sweepExpired();
+    assert.deepEqual(result, { expiredCount: 1, expiredIds: [pastDue.id] });
+    // The file now stores `expired`, not just the read view.
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.quotes.find((q) => q.id === pastDue.id).status, 'expired');
+    const reloaded = new Store(file);
+    assert.equal(reloaded.get(pastDue.id).status, 'expired');
+  });
+
+  it('sweepExpired leaves accepted quotes alone and returns zero when nothing is due', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const accepted = store.add(sampleQuote({ expiryDate: dateOffset(30) }));
+    store.updateStatus(accepted.id, 'accepted');
+    const result = store.sweepExpired();
+    assert.deepEqual(result, { expiredCount: 0, expiredIds: [] });
+    assert.equal(store.get(accepted.id).status, 'accepted');
+  });
+
+  it('an accepted quote past its expiry still reads as accepted', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    // Accepted while live, then the date passes: the acceptance
+    // stands, and the sweep must not touch it.
+    const created = store.add(sampleQuote({ expiryDate: dateOffset(30) }));
+    store.updateStatus(created.id, 'accepted');
+    const file = path.join(tmpDir, 'quotes.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    saved.quotes[0].expiryDate = dateOffset(-5);
+    fs.writeFileSync(file, JSON.stringify(saved, null, 2));
+    const reloaded = new Store(file);
+    assert.equal(reloaded.get(created.id).status, 'accepted');
+    assert.deepEqual(reloaded.sweepExpired(), { expiredCount: 0, expiredIds: [] });
+  });
+});

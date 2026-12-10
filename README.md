@@ -53,7 +53,7 @@ Sole-trader electrician job list with strict `YYYY-MM-DD` calendar validation, p
 
 ### 10. [QuoteApi](./10%20-%20QuoteApi/README.md)
 
-Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer cents, expiry dates, `x-api-key` auth on writes, and durable JSON persistence.
+Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer cents, expiry dates, accept/decline state machine with expiry sweep, `x-api-key` auth on writes, and durable JSON persistence.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
