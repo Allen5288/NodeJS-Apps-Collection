@@ -14,16 +14,21 @@
 // can log the correlationId and the plumber can find the request
 // in the log. POST /quotes needs the API key in the `x-api-key`
 // header (src/auth.js, QUOTE_API_KEY); reads stay public.
-
-// Day 1 creates quotes as `draft` only — accept/decline is day 2,
-// the summary endpoint is day 4, CSV export is day 5.
+// Day 2 (commit 2 of 5): accept/decline + expiry. PATCH
+// /quotes/:id moves a quote `draft` -> `accepted` or `declined`
+// through the state machine in src/transitions.js — an illegal
+// move is a 409, not a silent overwrite. Reads report a draft
+// past its expiry date as `expired` (same module), and the server
+// runs the expiry sweep once at startup so the stored file
+// matches what reads already say. The summary endpoint is day 4,
+// CSV export is day 5.
 
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewQuote, STATUSES } from './validate.js';
+import { validateNewQuote, validateStatusChange, STATUSES } from './validate.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'quotes.json');
@@ -82,10 +87,12 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       }
 
       // GET /quotes — the quote book, soonest expiry first.
-      // ?status= filters by exact status (draft, accepted,
-      // declined). An invalid filter value is a 400 naming the
-      // bad value and what is allowed, so the client can fix the
-      // query instead of getting a silently empty list.
+      // ?status= filters by exact (effective) status (draft,
+      // accepted, declined, expired). An invalid filter value is
+      // a 400 naming the bad value and what is allowed, so the
+      // client can fix the query instead of getting a silently
+      // empty list. A draft past its expiry date reads as
+      // `expired` here, so ?status=draft never lists a dead quote.
       if (req.method === 'GET' && url.pathname === '/quotes') {
         const status = url.searchParams.get('status') ?? undefined;
         if (status !== undefined && !STATUSES.includes(status)) {
@@ -99,6 +106,7 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       }
 
       // GET /quotes/:id — one quote, or 404 when the id is unknown.
+      // A draft past its expiry date reads as `expired`.
       const getMatch = req.method === 'GET' && url.pathname.match(/^\/quotes\/(\d+)$/);
       if (getMatch) {
         const quote = store.get(Number(getMatch[1]));
@@ -136,6 +144,40 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
           .catch(() => sendError(400, 'INVALID_JSON', 'body must be valid JSON'));
       }
 
+      // PATCH /quotes/:id — accept or decline a quote. Body:
+      // exactly { status: "accepted" } or { status: "declined" }.
+      // The state machine (src/transitions.js) only allows
+      // draft -> accepted and draft -> declined: a second move,
+      // or a move on a quote that has already expired, is a 409
+      // with code INVALID_TRANSITION, naming the from and to
+      // statuses so the client can see why. A write, so the API
+      // key is checked first — before the body is read. The
+      // totals never change here: accepting a quote does not
+      // re-price it.
+      const patchMatch = req.method === 'PATCH' && url.pathname.match(/^\/quotes\/(\d+)$/);
+      if (patchMatch) {
+        if (!requireAuth()) return;
+        const id = Number(patchMatch[1]);
+        return readBody()
+          .then((body) => {
+            const details = validateStatusChange(body);
+            if (details.length > 0) {
+              return sendError(422, 'VALIDATION_ERROR', 'validation failed', details);
+            }
+            try {
+              const quote = store.updateStatus(id, body.status);
+              if (!quote) return sendError(404, 'NOT_FOUND', 'quote not found');
+              return send(200, quote);
+            } catch (err) {
+              if (err.code === 'INVALID_TRANSITION') {
+                return sendError(409, 'INVALID_TRANSITION', err.message);
+              }
+              return sendError(500, 'INTERNAL_ERROR', err.message);
+            }
+          })
+          .catch(() => sendError(400, 'INVALID_JSON', 'body must be valid JSON'));
+      }
+
       return sendError(404, 'NOT_FOUND', 'route not found');
     } catch (err) {
       console.error(`[${correlationId}]`, err);
@@ -149,7 +191,18 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
 // the entry point (not when the tests import createServer).
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3002);
-  const server = createServer();
+  const store = new Store(DATA_FILE);
+  // Expiry job, once at startup: persist `expired` for drafts
+  // whose date has passed. Reads already report them as expired,
+  // so this changes no answer — it makes the stored file match.
+  // There is no background timer: a single-process quote book
+  // for one plumber does not need one, and a scheduler would call
+  // store.sweepExpired() on a timer instead.
+  const swept = store.sweepExpired();
+  if (swept.expiredCount > 0) {
+    console.log(`QuoteApi: marked ${swept.expiredCount} expired quote(s) on startup`);
+  }
+  const server = createServer(store);
   server.listen(port, () => {
     console.log(`QuoteApi listening on http://localhost:${port}`);
   });
