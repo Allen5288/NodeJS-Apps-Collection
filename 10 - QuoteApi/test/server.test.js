@@ -43,10 +43,10 @@ after(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function request(method, pathName, { body, key } = {}) {
+async function request(method, pathName, { body, key, base = baseUrl } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (key !== undefined) headers['x-api-key'] = key;
-  const res = await fetch(`${baseUrl}${pathName}`, {
+  const res = await fetch(`${base}${pathName}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -194,6 +194,200 @@ describe('GET /quotes/:id', () => {
     const { status, json } = await request('GET', '/nope');
     assert.equal(status, 404);
     assert.equal(json.code, 'NOT_FOUND');
+  });
+});
+
+describe('PATCH /quotes/:id', () => {
+  it('accepts a draft quote and keeps its totals', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'AcceptMe' }),
+      key: API_KEY,
+    });
+    const { status, json } = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted' },
+      key: API_KEY,
+    });
+    assert.equal(status, 200);
+    assert.equal(json.status, 'accepted');
+    assert.equal(json.id, created.json.id);
+    assert.equal(json.totalCents, 18700);
+    assert.equal(json.subtotalCents, 17000);
+    const readBack = await request('GET', `/quotes/${created.json.id}`);
+    assert.equal(readBack.json.status, 'accepted');
+  });
+
+  it('declines a draft quote', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'DeclineMe' }),
+      key: API_KEY,
+    });
+    const { status, json } = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'declined' },
+      key: API_KEY,
+    });
+    assert.equal(status, 200);
+    assert.equal(json.status, 'declined');
+  });
+
+  it('rejects a missing API key with 401', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'NoKey' }),
+      key: API_KEY,
+    });
+    const { status, json } = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted' },
+    });
+    assert.equal(status, 401);
+    assert.equal(json.code, 'UNAUTHORIZED');
+  });
+
+  it('rejects a wrong API key with 401', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'WrongKey' }),
+      key: API_KEY,
+    });
+    const { status } = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted' },
+      key: 'wrong',
+    });
+    assert.equal(status, 401);
+  });
+
+  it('rejects a second transition with 409 INVALID_TRANSITION', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'Twice' }),
+      key: API_KEY,
+    });
+    const accepted = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted' },
+      key: API_KEY,
+    });
+    assert.equal(accepted.status, 200);
+    const { status, json } = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'declined' },
+      key: API_KEY,
+    });
+    assert.equal(status, 409);
+    assert.equal(json.code, 'INVALID_TRANSITION');
+    assert.match(json.message, /cannot move quote from accepted to declined/);
+    assert.equal(typeof json.correlationId, 'string');
+    const readBack = await request('GET', `/quotes/${created.json.id}`);
+    assert.equal(readBack.json.status, 'accepted');
+  });
+
+  it('rejects an unknown id with 404', async () => {
+    const { status, json } = await request('PATCH', '/quotes/99999', {
+      body: { status: 'accepted' },
+      key: API_KEY,
+    });
+    assert.equal(status, 404);
+    assert.equal(json.code, 'NOT_FOUND');
+  });
+
+  it('rejects a non-settable status with 422', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'BadStatus' }),
+      key: API_KEY,
+    });
+    for (const badStatus of ['draft', 'expired', 'pending']) {
+      const { status, json } = await request('PATCH', `/quotes/${created.json.id}`, {
+        body: { status: badStatus },
+        key: API_KEY,
+      });
+      assert.equal(status, 422, `status ${badStatus}`);
+      assert.equal(json.code, 'VALIDATION_ERROR');
+      assert.ok(json.details.some((d) => d.includes('status must be one of: accepted, declined')));
+    }
+  });
+
+  it('rejects a missing status and unknown fields with 422', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'BadBody' }),
+      key: API_KEY,
+    });
+    const missing = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: {},
+      key: API_KEY,
+    });
+    assert.equal(missing.status, 422);
+    assert.ok(missing.json.details.some((d) => d.includes('status is required')));
+    const extra = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted', note: 'please' },
+      key: API_KEY,
+    });
+    assert.equal(extra.status, 422);
+    assert.ok(extra.json.details.some((d) => d.includes('unknown field: note')));
+    // The rejected PATCH changed nothing.
+    const readBack = await request('GET', `/quotes/${created.json.id}`);
+    assert.equal(readBack.json.status, 'draft');
+  });
+
+  it('rejects malformed JSON with 400', async () => {
+    const created = await request('POST', '/quotes', {
+      body: validBody({ customerName: 'BadJson' }),
+      key: API_KEY,
+    });
+    const res = await fetch(`${baseUrl}/quotes/${created.json.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+      body: '{not json',
+    });
+    const json = await res.json();
+    assert.equal(res.status, 400);
+    assert.equal(json.code, 'INVALID_JSON');
+  });
+});
+
+describe('expiry on read', () => {
+  // A second server with a seeded past-due draft: the public API
+  // can never create one (POST rejects a past expiry), so the
+  // store is seeded directly — the same way the store tests do it.
+  let server2;
+  let baseUrl2;
+  let tmpDir2;
+  let expiredId;
+
+  before(async () => {
+    tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-expiry-'));
+    const store2 = new Store(path.join(tmpDir2, 'quotes.json'));
+    expiredId = store2.add(validBody({ customerName: 'PastDue', expiryDate: dateOffset(-2) })).id;
+    store2.add(validBody({ customerName: 'StillLive', expiryDate: dateOffset(30) }));
+    server2 = createServer(store2, { apiKey: API_KEY });
+    await new Promise((resolve) => server2.listen(0, resolve));
+    baseUrl2 = `http://localhost:${server2.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise((resolve) => server2.close(resolve));
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
+  });
+
+  it('GET /quotes/:id reports a past-due draft as expired', async () => {
+    const { status, json } = await request('GET', `/quotes/${expiredId}`, { base: baseUrl2 });
+    assert.equal(status, 200);
+    assert.equal(json.status, 'expired');
+    assert.equal(json.customerName, 'PastDue');
+  });
+
+  it('GET /quotes?status=expired lists it and ?status=draft excludes it', async () => {
+    const expired = await request('GET', '/quotes?status=expired', { base: baseUrl2 });
+    assert.equal(expired.status, 200);
+    assert.deepEqual(expired.json.map((q) => q.id), [expiredId]);
+    const draft = await request('GET', '/quotes?status=draft', { base: baseUrl2 });
+    assert.equal(draft.status, 200);
+    assert.ok(draft.json.every((q) => q.id !== expiredId));
+    assert.ok(draft.json.some((q) => q.customerName === 'StillLive'));
+  });
+
+  it('PATCH on an expired quote is a 409, not an accept', async () => {
+    const { status, json } = await request('PATCH', `/quotes/${expiredId}`, {
+      body: { status: 'accepted' },
+      key: API_KEY,
+      base: baseUrl2,
+    });
+    assert.equal(status, 409);
+    assert.equal(json.code, 'INVALID_TRANSITION');
+    assert.match(json.message, /cannot move quote from expired to accepted/);
   });
 });
 
