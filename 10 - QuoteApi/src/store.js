@@ -17,10 +17,19 @@
 // The stored status only changes through updateStatus() or
 // sweepExpired(), both of which save — so the file and the read
 // agree after either one runs.
+// Day 3 (commit 3 of 5): list filters + line-item breakdown.
+// list() takes `customerName` (case-insensitive substring) and
+// `expiringBefore` (expiry strictly before a YYYY-MM-DD date),
+// so the plumber can find one customer's quotes or everything
+// running out before a date without scanning the whole book.
+// present() adds a per-line `lineTotalCents` (qty x unit price)
+// to each line item in the response — derived on read from
+// src/totals.js, never stored, so the file format does not
+// change and an old file still reads correctly.
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeTotals } from './totals.js';
+import { computeTotals, lineTotalCents } from './totals.js';
 import { todayString } from './validate.js';
 import { canTransition, effectiveStatus, expiredDraftIds } from './transitions.js';
 
@@ -94,25 +103,55 @@ class Store {
   // status replaced by the effective one — a draft past its
   // expiry reads as `expired`. The stored row is never mutated
   // by a read; only updateStatus() and sweepExpired() change it.
+  // Each line item also gains `lineTotalCents` (qty x unit
+  // price, from src/totals.js) so the customer can see what
+  // each line costs without doing the maths — the breakdown is
+  // derived on read, never stored, so the file keeps only the
+  // three fields the client sent plus the totals.
   present(quote, today = todayString()) {
-    return { ...quote, status: effectiveStatus(quote, today) };
+    return {
+      ...quote,
+      lineItems: quote.lineItems.map((item) => ({
+        ...item,
+        lineTotalCents: lineTotalCents(item),
+      })),
+      status: effectiveStatus(quote, today),
+    };
   }
 
-  // List quotes, optionally filtered by exact (effective) status,
-  // in the order the plumber reads them: expiry date ascending (the
-  // quote running out soonest first), then id. list() with no
-  // args returns every quote in that order. Expiry dates are
-  // validated YYYY-MM-DD, so plain string comparison is
-  // chronological. Sorting happens here, at list time — add()
-  // appends in creation order, so the stored file stays a plain
-  // append log and the read order is a presentation choice, not
-  // storage. The filter sees the effective status, so
-  // ?status=expired finds the drafts whose date has passed and
-  // ?status=draft no longer lists them.
+  // List quotes, optionally filtered, in the order the plumber
+  // reads them: expiry date ascending (the quote running out
+  // soonest first), then id. list() with no args returns every
+  // quote in that order. Expiry dates are validated YYYY-MM-DD,
+  // so plain string comparison is chronological. Sorting happens
+  // here, at list time — add() appends in creation order, so the
+  // stored file stays a plain append log and the read order is a
+  // presentation choice, not storage. The filter sees the
+  // effective status, so ?status=expired finds the drafts whose
+  // date has passed and ?status=draft no longer lists them.
+  // Filters:
+  // - status: exact (effective) status.
+  // - customerName: case-insensitive substring of the customer
+  //   name, so "smi" finds "Smith" and "SMITH" finds "Smith" —
+  //   the plumber types part of a name, not the exact spelling.
+  // - expiringBefore: a YYYY-MM-DD date; only quotes expiring
+  //   strictly before it are listed, so "before Friday" means
+  //   Friday's own quotes are not in the list. The server
+  //   validates the date; the store trusts the caller.
   list(filters = {}, today = todayString()) {
-    const { status } = filters;
+    const { status, customerName, expiringBefore } = filters;
+    const nameNeedle = customerName === undefined
+      ? undefined
+      : customerName.trim().toLowerCase();
     return this.quotes
       .filter((quote) => (status === undefined || effectiveStatus(quote, today) === status))
+      .filter((quote) => (
+        nameNeedle === undefined
+        || quote.customerName.toLowerCase().includes(nameNeedle)
+      ))
+      .filter((quote) => (
+        expiringBefore === undefined || quote.expiryDate < expiringBefore
+      ))
       .slice()
       .sort((a, b) => {
         if (a.expiryDate !== b.expiryDate) {
@@ -134,7 +173,9 @@ class Store {
   // status is always "draft": accepting or declining is a
   // PATCH, and a quote that starts life already accepted was
   // never really quoted. Line items are stored trimmed, so
-  // "  Tap washer  " and "Tap washer" are the same line.
+  // "  Tap washer  " and "Tap washer" are the same line. The
+  // returned quote goes through present(), so the create
+  // response carries the same line-item breakdown as a read.
   add({ customerName, jobDescription, lineItems, expiryDate }) {
     const now = new Date().toISOString();
     const totals = computeTotals(lineItems);
@@ -157,7 +198,7 @@ class Store {
     };
     this.quotes.push(quote);
     this.save();
-    return { ...quote };
+    return this.present(quote);
   }
 
   // Move a quote `draft` -> `accepted` or `declined`, the only

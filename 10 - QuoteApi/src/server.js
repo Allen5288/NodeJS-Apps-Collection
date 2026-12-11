@@ -8,7 +8,7 @@
 // every mutation goes through the store, which saves on every
 // change. Validation lives in src/validate.js; a bad body is a
 // 422 with a details array naming every problem. Totals live in
-// src/totals.js: subtotal, GST 10%, total, all in integer cents.
+// src/totals.js: subtotal, GST 10% and total, all in integer cents.
 // Every error uses the one public shape (code, message,
 // correlationId, details) from the BookingApi case, so a client
 // can log the correlationId and the plumber can find the request
@@ -22,13 +22,22 @@
 // runs the expiry sweep once at startup so the stored file
 // matches what reads already say. The summary endpoint is day 4,
 // CSV export is day 5.
+// Day 3 (commit 3 of 5): list filters + line-item breakdown.
+// GET /quotes takes `?customerName=` (case-insensitive substring)
+// and `?expiringBefore=` (a YYYY-MM-DD date; quotes expiring
+// strictly before it), alongside the existing `?status=` — all
+// three combine, and a bad filter value is a 400 naming what is
+// wrong, the same as a bad status on day 1. Every quote in a
+// response now carries a per-line `lineTotalCents` on each line
+// item (derived in the store, never stored), so the customer can
+// see what each line costs.
 
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewQuote, validateStatusChange, STATUSES } from './validate.js';
+import { validateNewQuote, validateStatusChange, isValidDate, STATUSES } from './validate.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'quotes.json');
@@ -88,8 +97,13 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
 
       // GET /quotes — the quote book, soonest expiry first.
       // ?status= filters by exact (effective) status (draft,
-      // accepted, declined, expired). An invalid filter value is
-      // a 400 naming the bad value and what is allowed, so the
+      // accepted, declined, expired). ?customerName= filters by
+      // case-insensitive substring of the customer name, so
+      // "smi" finds "Smith". ?expiringBefore= takes a YYYY-MM-DD
+      // date and lists only quotes expiring strictly before it.
+      // The filters combine: ?status=draft&customerName=smi
+      // lists Smith's live drafts. An invalid filter value is a
+      // 400 naming the bad value and what is allowed, so the
       // client can fix the query instead of getting a silently
       // empty list. A draft past its expiry date reads as
       // `expired` here, so ?status=draft never lists a dead quote.
@@ -102,11 +116,28 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
             `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
           );
         }
-        return send(200, store.list({ status }));
+        const customerName = url.searchParams.get('customerName') ?? undefined;
+        if (customerName !== undefined && customerName.trim() === '') {
+          return sendError(
+            400,
+            'VALIDATION_ERROR',
+            'invalid customerName: must be a non-empty string',
+          );
+        }
+        const expiringBefore = url.searchParams.get('expiringBefore') ?? undefined;
+        if (expiringBefore !== undefined && !isValidDate(expiringBefore)) {
+          return sendError(
+            400,
+            'VALIDATION_ERROR',
+            `invalid expiringBefore: ${expiringBefore} (must be a valid date in YYYY-MM-DD format)`,
+          );
+        }
+        return send(200, store.list({ status, customerName, expiringBefore }));
       }
 
       // GET /quotes/:id — one quote, or 404 when the id is unknown.
-      // A draft past its expiry date reads as `expired`.
+      // A draft past its expiry date reads as `expired`. Each
+      // line item carries its lineTotalCents in the response.
       const getMatch = req.method === 'GET' && url.pathname.match(/^\/quotes\/(\d+)$/);
       if (getMatch) {
         const quote = store.get(Number(getMatch[1]));

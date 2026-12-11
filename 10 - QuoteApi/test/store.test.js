@@ -232,3 +232,96 @@ describe('Store expiry', () => {
     assert.deepEqual(reloaded.sweepExpired(), { expiredCount: 0, expiredIds: [] });
   });
 });
+
+describe('Store list filters and line-item breakdown', () => {
+  it('the create response carries a per-line breakdown that sums to the subtotal', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const quote = store.add(sampleQuote());
+    // 2 x 2500 = 5000 for the washer, 1 x 12000 for the labour.
+    assert.deepEqual(
+      quote.lineItems.map((item) => item.lineTotalCents),
+      [5000, 12000],
+    );
+    assert.equal(
+      quote.lineItems.reduce((sum, item) => sum + item.lineTotalCents, 0),
+      quote.subtotalCents,
+    );
+    // The original fields are still there, unchanged.
+    assert.equal(quote.lineItems[0].description, 'Tap washer');
+    assert.equal(quote.lineItems[0].qty, 2);
+    assert.equal(quote.lineItems[0].unitPriceCents, 2500);
+  });
+
+  it('get and list carry the breakdown too', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const created = store.add(sampleQuote());
+    assert.equal(store.get(created.id).lineItems[0].lineTotalCents, 5000);
+    assert.equal(store.list()[0].lineItems[1].lineTotalCents, 12000);
+  });
+
+  it('the breakdown is derived on read, not stored in the file', () => {
+    const file = path.join(tmpDir, 'quotes.json');
+    const store = new Store(file);
+    store.add(sampleQuote());
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // The stored line has only the three fields the client sent.
+    assert.deepEqual(Object.keys(saved.quotes[0].lineItems[0]).sort(), [
+      'description',
+      'qty',
+      'unitPriceCents',
+    ]);
+    // A quote reloaded from that file still reads with a breakdown.
+    const reloaded = new Store(file);
+    assert.equal(reloaded.get(1).lineItems[0].lineTotalCents, 5000);
+  });
+
+  it('filters by customer name: case-insensitive substring', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    store.add(sampleQuote({ customerName: 'Smith' }));
+    store.add(sampleQuote({ customerName: 'Smythe' }));
+    store.add(sampleQuote({ customerName: 'Jones' }));
+    assert.deepEqual(
+      store.list({ customerName: 'smi' }).map((q) => q.customerName),
+      ['Smith'],
+    );
+    assert.deepEqual(
+      store.list({ customerName: 'SMITH' }).map((q) => q.customerName),
+      ['Smith'],
+    );
+    assert.deepEqual(store.list({ customerName: 'zzz' }), []);
+  });
+
+  it('filters by expiry strictly before a date — the date itself is excluded', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    store.add(sampleQuote({ customerName: 'Soon', expiryDate: dateOffset(5) }));
+    store.add(sampleQuote({ customerName: 'Edge', expiryDate: dateOffset(10) }));
+    store.add(sampleQuote({ customerName: 'Later', expiryDate: dateOffset(30) }));
+    assert.deepEqual(
+      store.list({ expiringBefore: dateOffset(10) }).map((q) => q.customerName),
+      ['Soon'],
+    );
+    assert.deepEqual(
+      store.list({ expiringBefore: dateOffset(30) }).map((q) => q.customerName),
+      ['Soon', 'Edge'],
+    );
+  });
+
+  it('filters combine: status with customer name, and status with expiry', () => {
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const acceptedSmith = store.add(sampleQuote({ customerName: 'Smith', expiryDate: dateOffset(5) }));
+    const draftSmith = store.add(sampleQuote({ customerName: 'Smith', expiryDate: dateOffset(7) }));
+    store.add(sampleQuote({ customerName: 'Jones', expiryDate: dateOffset(30) }));
+    store.updateStatus(acceptedSmith.id, 'accepted');
+    // Only the accepted Smith, not the draft one.
+    assert.deepEqual(
+      store.list({ status: 'accepted', customerName: 'smith' }).map((q) => q.id),
+      [acceptedSmith.id],
+    );
+    // Only the draft Smith expiring before day 10 — the accepted
+    // Smith is excluded by status, Jones by the date.
+    assert.deepEqual(
+      store.list({ status: 'draft', expiringBefore: dateOffset(10) }).map((q) => q.id),
+      [draftSmith.id],
+    );
+  });
+});

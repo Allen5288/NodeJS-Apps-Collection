@@ -391,6 +391,107 @@ describe('expiry on read', () => {
   });
 });
 
+describe('GET /quotes filters (day 3)', () => {
+  // A third server seeded with three distinct quotes, so the
+  // filters can be checked exactly — the main server's quotes
+  // accumulate across the earlier describes and cannot be
+  // counted exactly.
+  let server3;
+  let baseUrl3;
+  let tmpDir3;
+  let soonId;
+
+  before(async () => {
+    tmpDir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-filters-'));
+    const store3 = new Store(path.join(tmpDir3, 'quotes.json'));
+    soonId = store3.add(validBody({ customerName: 'FilterSmith', expiryDate: dateOffset(5) })).id;
+    store3.add(validBody({ customerName: 'FilterJones', expiryDate: dateOffset(10) }));
+    store3.add(validBody({ customerName: 'OtherName', expiryDate: dateOffset(30) }));
+    server3 = createServer(store3, { apiKey: API_KEY });
+    await new Promise((resolve) => server3.listen(0, resolve));
+    baseUrl3 = `http://localhost:${server3.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise((resolve) => server3.close(resolve));
+    fs.rmSync(tmpDir3, { recursive: true, force: true });
+  });
+
+  it('GET /quotes/:id carries the per-line breakdown', async () => {
+    const { status, json } = await request('GET', `/quotes/${soonId}`, { base: baseUrl3 });
+    assert.equal(status, 200);
+    // 2 x 2500 = 5000 for the washer, 1 x 12000 for the labour.
+    assert.deepEqual(
+      json.lineItems.map((item) => item.lineTotalCents),
+      [5000, 12000],
+    );
+    assert.equal(json.subtotalCents, 17000);
+    assert.equal(json.totalCents, 18700);
+  });
+
+  it('GET /quotes carries the breakdown on every quote', async () => {
+    const { status, json } = await request('GET', '/quotes', { base: baseUrl3 });
+    assert.equal(status, 200);
+    assert.equal(json.length, 3);
+    assert.ok(json.every((q) => q.lineItems.every((item) => item.lineTotalCents === item.qty * item.unitPriceCents)));
+  });
+
+  it('?customerName= matches a case-insensitive substring', async () => {
+    const lower = await request('GET', '/quotes?customerName=filter', { base: baseUrl3 });
+    assert.equal(lower.status, 200);
+    assert.deepEqual(
+      lower.json.map((q) => q.customerName).sort(),
+      ['FilterJones', 'FilterSmith'],
+    );
+    const upper = await request('GET', '/quotes?customerName=FILTERSMITH', { base: baseUrl3 });
+    assert.equal(upper.status, 200);
+    assert.deepEqual(upper.json.map((q) => q.customerName), ['FilterSmith']);
+  });
+
+  it('?customerName= with no match returns an empty list', async () => {
+    const { status, json } = await request('GET', '/quotes?customerName=zzz', { base: baseUrl3 });
+    assert.equal(status, 200);
+    assert.deepEqual(json, []);
+  });
+
+  it('?expiringBefore= lists only quotes expiring strictly before the date', async () => {
+    const before10 = await request('GET', `/quotes?expiringBefore=${dateOffset(10)}`, { base: baseUrl3 });
+    assert.equal(before10.status, 200);
+    assert.deepEqual(before10.json.map((q) => q.customerName), ['FilterSmith']);
+    const before30 = await request('GET', `/quotes?expiringBefore=${dateOffset(30)}`, { base: baseUrl3 });
+    assert.equal(before30.status, 200);
+    assert.deepEqual(
+      before30.json.map((q) => q.customerName),
+      ['FilterSmith', 'FilterJones'],
+    );
+  });
+
+  it('rejects an invalid ?expiringBefore= with 400', async () => {
+    for (const bad of ['soon', '2026-02-30', '2026-12-1']) {
+      const { status, json } = await request('GET', `/quotes?expiringBefore=${bad}`, { base: baseUrl3 });
+      assert.equal(status, 400, `expiringBefore ${bad}`);
+      assert.equal(json.code, 'VALIDATION_ERROR');
+      assert.match(json.message, /invalid expiringBefore:/);
+    }
+  });
+
+  it('rejects a blank ?customerName= with 400', async () => {
+    const { status, json } = await request('GET', '/quotes?customerName=%20%20', { base: baseUrl3 });
+    assert.equal(status, 400);
+    assert.equal(json.code, 'VALIDATION_ERROR');
+    assert.match(json.message, /invalid customerName:/);
+  });
+
+  it('filters combine: ?status=draft&customerName= narrows the list', async () => {
+    const both = await request('GET', '/quotes?status=draft&customerName=filter', { base: baseUrl3 });
+    assert.equal(both.status, 200);
+    assert.equal(both.json.length, 2);
+    const none = await request('GET', '/quotes?status=accepted&customerName=filter', { base: baseUrl3 });
+    assert.equal(none.status, 200);
+    assert.deepEqual(none.json, []);
+  });
+});
+
 describe('error shape', () => {
   it('every error carries code, message and correlationId', async () => {
     const { json } = await request('GET', '/quotes/99999');

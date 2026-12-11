@@ -25,6 +25,17 @@ back of an invoice that nobody can find a week later.
   date reads as `expired` on every list and get, and the startup
   sweep persists that in the file — the book never claims a dead
   quote is still live.
+- Find a quote without scanning the book: `?customerName=` matches
+  part of a name (case-insensitive, so "smi" finds "Smith"), and
+  `?expiringBefore=` lists only quotes running out before a date
+  — the plumber sees what needs chasing this week, not the whole
+  book. The filters combine with `?status=`.
+- A price the customer can check line by line: every quote in a
+  response carries a `lineTotalCents` on each line item (qty x
+  unit price), so the customer sees what the tap washer cost and
+  what the labour cost — and the lines always add up to the
+  subtotal. The breakdown is derived on read, never stored, so
+  the file format did not change.
 - Quotes survive a restart: quotes live in `data/quotes.json`, so
   the book is still there after the laptop reboots.
 - The soonest expiry reads first: the list is ordered by expiry
@@ -80,17 +91,41 @@ while it was live. Tests: 80 (6 totals, 17 validation, 19
 store, 27 server, 11 transitions), all dates computed from
 "today" so they cannot go stale.
 
+## 2026-12-12 — Day 3: list filters + line-item breakdown
+
+`GET /quotes` takes two new filters, alongside `?status=`, and
+all three combine: `?customerName=` is a case-insensitive
+substring of the customer name ("smi" finds "Smith"), and
+`?expiringBefore=` is a `YYYY-MM-DD` date listing only quotes
+expiring strictly before it — a quote expiring on the date
+itself is not in the list, so "before Friday" means Friday's
+own quotes stay out. A bad filter value is a 400 in the usual
+error shape naming the bad value (`invalid expiringBefore: …
+(must be a valid date in YYYY-MM-DD format)`), the same as a
+bad `?status=` on day 1. The filtering lives in `Store.list()`,
+so it is unit-tested without HTTP; the server only validates
+the query values. Every quote in every response — create, get,
+list, accept/decline — now carries a `lineTotalCents` on each
+line item (qty x unit price, from the existing `lineTotalCents`
+in `src/totals.js`), and the lines always sum to the stored
+subtotal. The breakdown is derived in `Store.present()` on
+read, never stored: the file format is unchanged, an old
+`data/quotes.json` still reads, and a stored line keeps only
+the three fields the client sent. Tests: 94 (6 totals, 17
+validation, 25 store, 35 server, 11 transitions), all dates
+computed from "today" so they cannot go stale.
+
 ## 5-day plan
 
 1. **Day 1 — create/list/get + totals** (done): POST/GET
    quotes, GST maths, expiry validation, API key on writes,
    JSON persistence.
-2. **Day 2 — accept/decline + expiry job** (this commit): PATCH
+2. **Day 2 — accept/decline + expiry job** (done): PATCH
    `/quotes/:id` moves a quote `draft` → `accepted` or
    `declined` (a state machine, like TaskApi's transitions),
    and an expired draft is reported as expired on read.
-3. **Day 3 — persistence polish + filters**: corrupt-file
-   guard already in place (day 1); add `?customerName=` and
+3. **Day 3 — persistence polish + filters** (done): corrupt-file
+   guard already in place (day 1); `?customerName=` and
    `?expiringBefore=` list filters and a per-quote line-item
    breakdown in the response.
 4. **Day 4 — auth hardening + summary endpoint**: constant-time
@@ -119,7 +154,7 @@ on first write).
 | --- | --- | --- | --- |
 | GET | `/health` | — | Liveness check, `{ "status": "ok" }` |
 | POST | `/quotes` | `x-api-key` | Create a quote (status `draft`, totals computed) |
-| GET | `/quotes` | — | List quotes, soonest expiry first; `?status=draft\|accepted\|declined\|expired` |
+| GET | `/quotes` | — | List quotes, soonest expiry first; `?status=draft\|accepted\|declined\|expired`, `?customerName=` (case-insensitive substring), `?expiringBefore=YYYY-MM-DD` (strictly before) |
 | GET | `/quotes/:id` | — | One quote, or 404 (a past-due draft reads as `expired`) |
 | PATCH | `/quotes/:id` | `x-api-key` | Accept or decline: `{ "status": "accepted" \| "declined" }` |
 
@@ -139,7 +174,19 @@ Create body:
 
 Response (201): the quote, with `subtotalCents: 17000`,
 `gstCents: 1700`, `totalCents: 18700`, `status: "draft"`,
-plus `id`, `createdAt` and `updatedAt`.
+plus `id`, `createdAt` and `updatedAt`. Each line item also
+carries its `lineTotalCents` — `5000` for the washer
+(2 x 2500) and `12000` for the labour — and the lines sum to
+the subtotal.
+
+List filters:
+
+```bash
+# Smith's live drafts, soonest expiry first
+curl "http://localhost:3002/quotes?status=draft&customerName=smi"
+# Everything running out before 2026-12-20
+curl "http://localhost:3002/quotes?expiringBefore=2026-12-20"
+```
 
 Accept body:
 
