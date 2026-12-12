@@ -48,6 +48,16 @@ back of an invoice that nobody can find a week later.
   key in the `x-api-key` header, so a leaked read URL cannot invent
   a quote the plumber never priced. Reading the book stays public
   — the quote list is read on the plumber's own laptop.
+- The book at a glance: `GET /summary` answers "how much work is
+  out there?" in one call — counts and value by status, the open
+  pipeline (live drafts), the accepted total, and the chase list
+  of quotes expiring within 7 days — instead of adding the list
+  up by hand.
+- Writes cannot be hammered: creating or accepting quotes is
+  rate-limited per client IP (60 writes a minute by default), so
+  a runaway script or someone guessing the API key gets a 429
+  with a `Retry-After` instead of filling the book or the disk.
+  Reading is never limited.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation), so a
   bad request names what is wrong instead of failing silently.
@@ -115,6 +125,49 @@ the three fields the client sent. Tests: 94 (6 totals, 17
 validation, 25 store, 35 server, 11 transitions), all dates
 computed from "today" so they cannot go stale.
 
+## 2026-12-13 — Day 4: summary endpoint + write rate limiting
+
+`GET /summary` is the book at a glance, aggregated in the new
+`src/summary.js` (pure, so it is unit-tested with a pinned
+today): `countsByStatus` and `totalValueCentsByStatus` for all
+four statuses (every key always present, even at zero),
+`openQuotes` — the live drafts, by count and value, the
+pipeline the plumber can still win — `acceptedQuotes`, and
+`expiringSoon`, the chase list of live drafts expiring within
+the next 7 days (exactly 7 days out is in; expiring today is
+already expired, so it is out), soonest first, with id,
+customer, expiry and total per quote. Status is the effective
+status, so a past-due draft counts as `expired`, never as open
+work, and an accepted quote stays accepted past its expiry —
+the summary and the list can never disagree. Values sum the
+stored `totalCents` (GST included), so the summary never
+re-prices a quote. It is a read, so it stays public like the
+list it summarises.
+
+Writes are now rate-limited in the new `src/rateLimit.js`: a
+per-client-IP fixed window, 60 writes a minute by default,
+checked before the API key so key guessing spends the same
+budget as real writes — every write attempt counts, authorised
+or not. Over the limit is a 429 `RATE_LIMITED` in the usual
+error shape with a `Retry-After` header (whole seconds until
+the window resets; retrying early does not push the reset
+back). Reads are not limited: they cost no disk write, and
+health checks poll them. Per-IP rather than per-key (the
+original plan) because there is exactly one API key — a
+per-key bucket would be one global bucket, so one runaway
+script would lock the plumber out of his own book. The limit
+is tunable with `QUOTE_RATE_LIMIT_MAX` and
+`QUOTE_RATE_LIMIT_WINDOW_MS` (`QUOTE_RATE_LIMIT_MAX=0`
+disables it for local dev; a typo'd value falls back to the
+default rather than silently disabling), and injectable in
+tests via `createServer(store, { rateLimit })` — the existing
+suites run against the real 60/minute default unchanged.
+`X-Forwarded-For` is deliberately not trusted: any client can
+send it, so trusting it would mint a fresh bucket per request.
+Tests: 114 (6 totals, 17 validation, 25 store, 40 server,
+11 transitions, 6 summary, 9 rate limit), all dates computed
+from "today" or pinned, so they cannot go stale.
+
 ## 5-day plan
 
 1. **Day 1 — create/list/get + totals** (done): POST/GET
@@ -128,10 +181,12 @@ computed from "today" so they cannot go stale.
    guard already in place (day 1); `?customerName=` and
    `?expiringBefore=` list filters and a per-quote line-item
    breakdown in the response.
-4. **Day 4 — auth hardening + summary endpoint**: constant-time
-   key check already in place (day 1); add `GET /summary`
-   (totals by status, value of open quotes, quotes expiring
-   in the next 7 days) and per-key rate limiting.
+4. **Day 4 — summary endpoint + write rate limiting** (done):
+   constant-time key check already in place (day 1);
+   `GET /summary` (counts and value by status, open pipeline,
+   quotes expiring within 7 days) and per-IP rate limiting on
+   writes (per-IP, not per-key — one shared key would make a
+   per-key bucket global).
 5. **Day 5 — CSV export + gateway mount + case close**:
    `GET /export.csv` (same filters as the list), mount in the
    `showcase-backend/` gateway, final README pass, case closed.
@@ -146,7 +201,10 @@ npm start   # listens on http://localhost:3002 (PORT to change)
 Set `QUOTE_API_KEY` before the API is reachable from anywhere
 but localhost — the dev default `dev-key-change-me` is only for
 local development. Quotes persist in `data/quotes.json` (created
-on first write).
+on first write). Writes are rate-limited per client IP at 60 a
+minute; tune with `QUOTE_RATE_LIMIT_MAX` and
+`QUOTE_RATE_LIMIT_WINDOW_MS`, or set `QUOTE_RATE_LIMIT_MAX=0` to
+disable limiting for local development.
 
 ## API
 
@@ -156,6 +214,7 @@ on first write).
 | POST | `/quotes` | `x-api-key` | Create a quote (status `draft`, totals computed) |
 | GET | `/quotes` | — | List quotes, soonest expiry first; `?status=draft\|accepted\|declined\|expired`, `?customerName=` (case-insensitive substring), `?expiringBefore=YYYY-MM-DD` (strictly before) |
 | GET | `/quotes/:id` | — | One quote, or 404 (a past-due draft reads as `expired`) |
+| GET | `/summary` | — | Book at a glance: counts + value by status, open pipeline, accepted total, live drafts expiring within 7 days |
 | PATCH | `/quotes/:id` | `x-api-key` | Accept or decline: `{ "status": "accepted" \| "declined" }` |
 
 Create body:
@@ -206,11 +265,57 @@ or a move on an expired quote, is a 409:
 }
 ```
 
+Summary:
+
+```bash
+curl "http://localhost:3002/summary"
+```
+
+```json
+{
+  "totalQuotes": 5,
+  "countsByStatus": { "draft": 2, "accepted": 1, "declined": 1, "expired": 1 },
+  "totalValueCentsByStatus": { "draft": 29700, "accepted": 18700, "declined": 11000, "expired": 18700 },
+  "openQuotes": { "count": 2, "totalValueCents": 29700 },
+  "acceptedQuotes": { "count": 1, "totalValueCents": 18700 },
+  "expiringSoon": {
+    "withinDays": 7,
+    "count": 1,
+    "totalValueCents": 18700,
+    "quotes": [
+      { "id": 1, "customerName": "Soon", "expiryDate": "2026-12-16", "totalCents": 18700 }
+    ]
+  }
+}
+```
+
+Values are `totalCents` sums (GST included). A past-due draft
+counts as `expired`, so `openQuotes` is only work still
+winnable.
+
+Writes (`POST /quotes`, `PATCH /quotes/:id`) are rate-limited
+per client IP — 60 a minute by default, every attempt counting,
+authorised or not. Over the limit:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 42
+```
+
+```json
+{
+  "code": "RATE_LIMITED",
+  "message": "too many write requests — retry in 42 second(s)",
+  "correlationId": "…"
+}
+```
+
 Errors are one shape: `{ "code", "message", "correlationId" }`,
 with a `details` array on 422 validation errors. Codes:
 `VALIDATION_ERROR` (400/422), `UNAUTHORIZED` (401),
 `NOT_FOUND` (404), `INVALID_TRANSITION` (409),
-`INVALID_JSON` (400), `INTERNAL_ERROR` (500).
+`RATE_LIMITED` (429), `INVALID_JSON` (400),
+`INTERNAL_ERROR` (500).
 
 ## Honest limits
 
@@ -230,3 +335,11 @@ with a `details` array on 422 validation errors. Codes:
   `Store.sweepExpired()` on a timer instead.
 - No delete endpoint: a quote that was priced stays in the book;
   decline it or let it expire.
+- The rate limiter is in-memory and per-process, like the store:
+  a restart resets the windows, and it damps abuse rather than
+  enforcing a quota. Clients behind one NAT or office connection
+  share a bucket, and behind a gateway (day 5) the gateway's
+  address is the client address unless a trusted proxy is
+  configured — raise `QUOTE_RATE_LIMIT_MAX` then. A fixed window
+  also allows up to twice the limit across a window boundary,
+  which does not matter at this scale.

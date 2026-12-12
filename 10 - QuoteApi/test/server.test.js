@@ -58,7 +58,7 @@ async function request(method, pathName, { body, key, base = baseUrl } = {}) {
   } catch {
     // Non-JSON bodies stay null; the tests below only use JSON.
   }
-  return { status: res.status, json, text };
+  return { status: res.status, json, text, headers: res.headers };
 }
 
 describe('GET /health', () => {
@@ -496,5 +496,161 @@ describe('error shape', () => {
   it('every error carries code, message and correlationId', async () => {
     const { json } = await request('GET', '/quotes/99999');
     assert.deepEqual(Object.keys(json).sort(), ['code', 'correlationId', 'message']);
+  });
+});
+
+describe('GET /summary (day 4)', () => {
+  // A fourth server, seeded through the store so a past-due
+  // draft can exist (POST rejects a past expiry) and the counts
+  // are exact.
+  let server4;
+  let baseUrl4;
+  let tmpDir4;
+  let store4;
+
+  before(async () => {
+    tmpDir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-summary-'));
+    store4 = new Store(path.join(tmpDir4, 'quotes.json'));
+    server4 = createServer(store4, { apiKey: API_KEY });
+    await new Promise((resolve) => server4.listen(0, resolve));
+    baseUrl4 = `http://localhost:${server4.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise((resolve) => server4.close(resolve));
+    fs.rmSync(tmpDir4, { recursive: true, force: true });
+  });
+
+  it('an empty book summarises to zeros, without a key', async () => {
+    const { status, json } = await request('GET', '/summary', { base: baseUrl4 });
+    assert.equal(status, 200);
+    assert.equal(json.totalQuotes, 0);
+    assert.deepEqual(json.countsByStatus, {
+      draft: 0, accepted: 0, declined: 0, expired: 0,
+    });
+    assert.deepEqual(json.openQuotes, { count: 0, totalValueCents: 0 });
+    assert.equal(json.expiringSoon.count, 0);
+    assert.deepEqual(json.expiringSoon.quotes, []);
+  });
+
+  it('counts and values by effective status, with the 7-day chase list', async () => {
+    const smallJob = [{ description: 'Call-out', qty: 1, unitPriceCents: 10000 }];
+    // Live draft expiring in 3 days: open, and expiring soon.
+    const soon = store4.add(validBody({ customerName: 'Soon', expiryDate: dateOffset(3) }));
+    // Live draft expiring in 30 days: open, not soon. $110.00 inc GST.
+    store4.add(validBody({
+      customerName: 'Later', expiryDate: dateOffset(30), lineItems: smallJob,
+    }));
+    const accepted = store4.add(validBody({ customerName: 'Won', expiryDate: dateOffset(30) }));
+    store4.updateStatus(accepted.id, 'accepted');
+    const declined = store4.add(validBody({
+      customerName: 'Lost', expiryDate: dateOffset(30), lineItems: smallJob,
+    }));
+    store4.updateStatus(declined.id, 'declined');
+    // Stored draft, already past expiry: counts as expired.
+    store4.add(validBody({ customerName: 'PastDue', expiryDate: dateOffset(-2) }));
+
+    const { status, json } = await request('GET', '/summary', { base: baseUrl4 });
+    assert.equal(status, 200);
+    assert.equal(json.totalQuotes, 5);
+    assert.deepEqual(json.countsByStatus, {
+      draft: 2, accepted: 1, declined: 1, expired: 1,
+    });
+    assert.deepEqual(json.totalValueCentsByStatus, {
+      draft: 29700, accepted: 18700, declined: 11000, expired: 18700,
+    });
+    assert.deepEqual(json.openQuotes, { count: 2, totalValueCents: 29700 });
+    assert.deepEqual(json.acceptedQuotes, { count: 1, totalValueCents: 18700 });
+    assert.equal(json.expiringSoon.withinDays, 7);
+    assert.equal(json.expiringSoon.count, 1);
+    assert.equal(json.expiringSoon.totalValueCents, 18700);
+    assert.deepEqual(json.expiringSoon.quotes, [{
+      id: soon.id,
+      customerName: 'Soon',
+      expiryDate: dateOffset(3),
+      totalCents: 18700,
+    }]);
+  });
+});
+
+describe('write rate limiting (day 4)', () => {
+  // A fifth server with a tiny injected limit, so the limit can
+  // be hit in three writes instead of sixty. The main server
+  // above runs on the real default (60/minute) and its ~30
+  // writes stay well under it.
+  let server5;
+  let baseUrl5;
+  let tmpDir5;
+
+  before(async () => {
+    tmpDir5 = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-ratelimit-'));
+    const store5 = new Store(path.join(tmpDir5, 'quotes.json'));
+    server5 = createServer(store5, {
+      apiKey: API_KEY,
+      rateLimit: { max: 3, windowMs: 60_000 },
+    });
+    await new Promise((resolve) => server5.listen(0, resolve));
+    baseUrl5 = `http://localhost:${server5.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise((resolve) => server5.close(resolve));
+    fs.rmSync(tmpDir5, { recursive: true, force: true });
+  });
+
+  it('the 4th write in the window is a 429 with Retry-After', async () => {
+    // Every write attempt counts, authorised or not: a create,
+    // a key guess, and a PATCH — three attempts, budget spent.
+    const created = await request('POST', '/quotes', {
+      body: validBody(), key: API_KEY, base: baseUrl5,
+    });
+    assert.equal(created.status, 201);
+    const guess = await request('POST', '/quotes', { body: validBody(), base: baseUrl5 });
+    assert.equal(guess.status, 401);
+    const patched = await request('PATCH', `/quotes/${created.json.id}`, {
+      body: { status: 'accepted' }, key: API_KEY, base: baseUrl5,
+    });
+    assert.equal(patched.status, 200);
+
+    const limited = await request('POST', '/quotes', {
+      body: validBody(), key: API_KEY, base: baseUrl5,
+    });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.json.code, 'RATE_LIMITED');
+    assert.match(limited.json.message, /too many write requests/);
+    assert.equal(typeof limited.json.correlationId, 'string');
+    const retryAfter = Number(limited.headers.get('retry-after'));
+    assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 60);
+    // The rejected write created nothing.
+    const list = await request('GET', '/quotes', { base: baseUrl5 });
+    assert.equal(list.json.length, 1);
+  });
+
+  it('reads are not rate-limited, even with the write budget spent', async () => {
+    // Runs after the test above, so this IP's write budget is
+    // already exhausted; reads must still answer.
+    for (const pathName of ['/health', '/quotes', '/summary']) {
+      const { status } = await request('GET', pathName, { base: baseUrl5 });
+      assert.equal(status, 200, pathName);
+    }
+  });
+
+  it('rateLimit: false disables limiting for local dev and tests', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-nolimit-'));
+    const store = new Store(path.join(tmpDir, 'quotes.json'));
+    const server = createServer(store, { apiKey: API_KEY, rateLimit: false });
+    await new Promise((resolve) => server.listen(0, resolve));
+    try {
+      const base = `http://localhost:${server.address().port}`;
+      for (let i = 0; i < 5; i += 1) {
+        const { status } = await request('POST', '/quotes', {
+          body: validBody(), key: API_KEY, base,
+        });
+        assert.equal(status, 201);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
