@@ -26,12 +26,19 @@
 // to each line item in the response — derived on read from
 // src/totals.js, never stored, so the file format does not
 // change and an old file still reads correctly.
+// Day 4 (commit 4 of 5): summary(). The aggregation itself
+// lives in src/summary.js (pure, pinned-`today` testable); the
+// store just hands it the book. Like list(), it reads the
+// effective status, so a past-due draft counts as expired in
+// the summary exactly as it reads in the list — the two can
+// never disagree about how much open work there is.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeTotals, lineTotalCents } from './totals.js';
 import { todayString } from './validate.js';
 import { canTransition, effectiveStatus, expiredDraftIds } from './transitions.js';
+import { summariseQuotes } from './summary.js';
 
 // Corruption rule: a corrupt file must never wipe the plumber's
 // data. If the file cannot be parsed we start EMPTY (the API keeps
@@ -165,6 +172,16 @@ class Store {
   get(id, today = todayString()) {
     const quote = this.quotes.find((row) => row.id === id);
     return quote ? this.present(quote, today) : null;
+  }
+
+  // The book at a glance (GET /summary): counts and total
+  // value (stored totalCents, GST included) by effective
+  // status, the open pipeline (live drafts), the accepted
+  // total, and the chase list of live drafts expiring within
+  // the next 7 days. Derived on read, never stored — the
+  // file format does not change. See src/summary.js.
+  summary(today = todayString()) {
+    return summariseQuotes(this.quotes, today);
   }
 
   // Create a quote. The totals are computed here, from the line

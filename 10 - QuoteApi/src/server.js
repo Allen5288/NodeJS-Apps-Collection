@@ -31,6 +31,18 @@
 // response now carries a per-line `lineTotalCents` on each line
 // item (derived in the store, never stored), so the customer can
 // see what each line costs.
+// Day 4 (commit 4 of 5): GET /summary + write rate limiting.
+// /summary is the book at a glance — counts and value by
+// (effective) status, the open pipeline, and live drafts
+// expiring within 7 days — aggregated in src/summary.js. It is
+// a read, so it stays public like the list it summarises.
+// Writes are rate-limited per client IP (src/rateLimit.js,
+// fixed window, default 60/minute, QUOTE_RATE_LIMIT_MAX /
+// QUOTE_RATE_LIMIT_WINDOW_MS to tune, 0 to disable): each write
+// fsyncs the book to disk and is a guess at the API key, so
+// the limit is checked before auth, and over the limit is a
+// 429 RATE_LIMITED with a Retry-After header. Reads are not
+// limited. CSV export and the gateway mount are day 5.
 
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -39,6 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { validateNewQuote, validateStatusChange, isValidDate, STATUSES } from './validate.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
+import { FixedWindowRateLimiter, rateLimiterFromEnv } from './rateLimit.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'quotes.json');
 
@@ -47,18 +60,31 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
   // from the environment; when neither is set, auth.js supplies
   // the documented dev default.
   const apiKey = options.apiKey || apiKeyFromEnv();
+  // Rate limiting is injectable the same way the key is: tests
+  // pass a small { max, windowMs } (or a ready limiter), pass
+  // `false` to disable it, and production leaves it unset so
+  // the environment decides (src/rateLimit.js). The existing
+  // test suites make far fewer than the default 60 writes a
+  // minute, so they run against the real default unchanged.
+  const rateLimiter = options.rateLimit === false
+    ? null
+    : options.rateLimit instanceof FixedWindowRateLimiter
+      ? options.rateLimit
+      : options.rateLimit
+        ? new FixedWindowRateLimiter(options.rateLimit)
+        : rateLimiterFromEnv();
   const server = http.createServer((req, res) => {
     const correlationId = randomUUID();
     const url = new URL(req.url, `http://${req.headers.host}`);
     console.log(`${req.method} ${url.pathname} [${correlationId}]`);
-    const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     };
-    const sendError = (status, code, message, details) => {
+    const sendError = (status, code, message, details, headers) => {
       const body = { code, message, correlationId };
       if (details) body.details = details;
-      send(status, body);
+      send(status, body, headers);
     };
     const readBody = () =>
       new Promise((resolve, reject) => {
@@ -89,10 +115,48 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       return true;
     };
 
+    // Writes are rate-limited per client IP, checked before
+    // auth: a write with a wrong key still costs a key check
+    // (and, if it got through, a disk fsync), and limiting only
+    // authorised writes would leave key guessing unlimited.
+    // Every write attempt counts, authorised or not. Over the
+    // limit is a 429 in the usual error shape, with Retry-After
+    // (whole seconds until the window resets) so a well-behaved
+    // client backs off instead of hammering. The client address
+    // is the socket address only — X-Forwarded-For is not
+    // trusted, because any client can send it (see
+    // src/rateLimit.js). Reads never call this.
+    const checkWriteRateLimit = () => {
+      if (!rateLimiter) return true;
+      const clientIp = req.socket.remoteAddress || 'unknown';
+      const result = rateLimiter.check(clientIp);
+      if (result.allowed) return true;
+      sendError(
+        429,
+        'RATE_LIMITED',
+        `too many write requests — retry in ${result.retryAfterSeconds} second(s)`,
+        undefined,
+        { 'Retry-After': String(result.retryAfterSeconds) },
+      );
+      return false;
+    };
+
     try {
       // GET /health — the liveness check.
       if (req.method === 'GET' && url.pathname === '/health') {
         return send(200, { status: 'ok' });
+      }
+
+      // GET /summary — the book at a glance: counts and total
+      // value (totalCents, GST included) by effective status,
+      // the open pipeline (live drafts), the accepted total,
+      // and the chase list of live drafts expiring within the
+      // next 7 days. A past-due draft counts as expired here
+      // exactly as it reads in the list, so the summary and the
+      // list can never disagree. A read, so no API key — it
+      // summarises the same book GET /quotes already shows.
+      if (req.method === 'GET' && url.pathname === '/summary') {
+        return send(200, store.summary());
       }
 
       // GET /quotes — the quote book, soonest expiry first.
@@ -151,9 +215,10 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       // stores them on the quote; the status is always "draft".
       // A body that fails validation is a 422 with a details
       // array, so the client can fix the request instead of
-      // guessing what was wrong. A write, so the API key is
-      // checked first — before the body is read.
+      // guessing what was wrong. A write, so the rate limit and
+      // then the API key are checked before the body is read.
       if (req.method === 'POST' && url.pathname === '/quotes') {
+        if (!checkWriteRateLimit()) return;
         if (!requireAuth()) return;
         return readBody()
           .then((body) => {
@@ -181,12 +246,14 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       // draft -> accepted and draft -> declined: a second move,
       // or a move on a quote that has already expired, is a 409
       // with code INVALID_TRANSITION, naming the from and to
-      // statuses so the client can see why. A write, so the API
-      // key is checked first — before the body is read. The
-      // totals never change here: accepting a quote does not
+      // statuses so the client can see why. A write, so the rate
+      // limit and then the API key are checked before the body
+      // is read. The totals never change here: accepting a
+      // quote does not
       // re-price it.
       const patchMatch = req.method === 'PATCH' && url.pathname.match(/^\/quotes\/(\d+)$/);
       if (patchMatch) {
+        if (!checkWriteRateLimit()) return;
         if (!requireAuth()) return;
         const id = Number(patchMatch[1]);
         return readBody()
