@@ -58,6 +58,10 @@ back of an invoice that nobody can find a week later.
   a runaway script or someone guessing the API key gets a 429
   with a `Retry-After` instead of filling the book or the disk.
   Reading is never limited.
+- The book as a file for the accountant: `GET /export.csv`
+  downloads the quotes as CSV with the same filters as the list,
+  amounts in integer cents exactly as stored — no re-typing the
+  book into a spreadsheet at tax time.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation), so a
   bad request names what is wrong instead of failing silently.
@@ -168,6 +172,28 @@ Tests: 114 (6 totals, 17 validation, 25 store, 40 server,
 11 transitions, 6 summary, 9 rate limit), all dates computed
 from "today" or pinned, so they cannot go stale.
 
+## 2026-12-14 — Day 5: CSV export + gateway mount (case finished)
+
+The export is for the accountant, and its one rule is that it can
+never quietly leave quotes out: `GET /export.csv` runs the same
+`parseListFilters` validation as `GET /quotes`, so the same
+filters narrow both and the same bad value is the same 400 — there
+is no second, slightly different filter implementation to drift.
+`src/csv.js` writes RFC 4180 (quoted fields, doubled quotes, CRLF),
+guards free-text fields against spreadsheet formulas (a customer
+named `=2+5` exports as text, not a formula), and keeps amounts in
+integer cents exactly as stored, with the effective status — a
+past-due draft exports as `expired`, matching every other read.
+
+QuoteApi is also mounted in the `showcase-backend/` gateway at
+`/quotes/*` (`/quotes/quotes`, `/quotes/summary`,
+`/quotes/export.csv`) with three seeded demo quotes, the same
+50-record sandbox cap and demo API key as the other mounted cases.
+Tests: QuoteApi 128, gateway 7. The 5-day plan is complete — case
+finished. What a real deployment would add next is not more
+endpoints but the boring edges: emailing the quote, a customer
+accept link, and a database when one plumber becomes a team.
+
 ## 5-day plan
 
 1. **Day 1 — create/list/get + totals** (done): POST/GET
@@ -187,9 +213,10 @@ from "today" or pinned, so they cannot go stale.
    quotes expiring within 7 days) and per-IP rate limiting on
    writes (per-IP, not per-key — one shared key would make a
    per-key bucket global).
-5. **Day 5 — CSV export + gateway mount + case close**:
-   `GET /export.csv` (same filters as the list), mount in the
-   `showcase-backend/` gateway, final README pass, case closed.
+5. **Day 5 — CSV export + gateway mount + case close** (done):
+   `GET /export.csv` (same filters as the list), mounted in the
+   `showcase-backend/` gateway at `/quotes/*`, final README pass,
+   case closed.
 
 ## Run it
 
@@ -216,6 +243,7 @@ disable limiting for local development.
 | GET | `/quotes/:id` | — | One quote, or 404 (a past-due draft reads as `expired`) |
 | GET | `/summary` | — | Book at a glance: counts + value by status, open pipeline, accepted total, live drafts expiring within 7 days |
 | PATCH | `/quotes/:id` | `x-api-key` | Accept or decline: `{ "status": "accepted" \| "declined" }` |
+| GET | `/export.csv` | — | Quote book as CSV download; same `?status=` / `?customerName=` / `?expiringBefore=` filters as the list |
 
 Create body:
 
@@ -338,8 +366,9 @@ with a `details` array on 422 validation errors. Codes:
 - The rate limiter is in-memory and per-process, like the store:
   a restart resets the windows, and it damps abuse rather than
   enforcing a quota. Clients behind one NAT or office connection
-  share a bucket, and behind a gateway (day 5) the gateway's
-  address is the client address unless a trusted proxy is
-  configured — raise `QUOTE_RATE_LIMIT_MAX` then. A fixed window
+  share a bucket, and in the showcase gateway mount the
+  gateway's own write limit applies first. Behind a real gateway
+  the gateway's address is the client address unless a trusted
+  proxy is configured — raise `QUOTE_RATE_LIMIT_MAX` then. A fixed window
   also allows up to twice the limit across a window boundary,
   which does not matter at this scale.
