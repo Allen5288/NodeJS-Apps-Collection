@@ -53,11 +53,11 @@ Sole-trader electrician job list with strict `YYYY-MM-DD` calendar validation, p
 
 ### 10. [QuoteApi](./10%20-%20QuoteApi/README.md)
 
-Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer cents, expiry dates, accept/decline state machine with expiry sweep, list filters with per-line breakdown, `GET /summary` pipeline totals, per-IP write rate limiting, `x-api-key` auth on writes, and durable JSON persistence.
+Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer cents, expiry dates, accept/decline state machine with expiry sweep, list filters with per-line breakdown, `GET /summary` pipeline totals, per-IP write rate limiting, `GET /export.csv` for the accountant, `x-api-key` auth on writes, and durable JSON persistence. Mounted in the showcase gateway at `/quotes/*`.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
-Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, and `09 - TaskApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
+Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, and `10 - QuoteApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
 
 <!-- Additional projects will be added here as the collection grows -->
 

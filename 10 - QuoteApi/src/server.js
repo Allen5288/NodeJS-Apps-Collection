@@ -42,7 +42,15 @@
 // fsyncs the book to disk and is a guess at the API key, so
 // the limit is checked before auth, and over the limit is a
 // 429 RATE_LIMITED with a Retry-After header. Reads are not
-// limited. CSV export and the gateway mount are day 5.
+// limited.
+// Day 5 (commit 5 of 5): GET /export.csv + gateway mount, case
+// finished. The export is the quote book as a CSV file for the
+// plumber's accountant (src/csv.js: RFC 4180, formula guard,
+// integer cents), taking exactly the same filters — and returning
+// exactly the same 400s — as GET /quotes, via the shared
+// parseListFilters below, so the file can never quietly leave
+// quotes out. QuoteApi is also mounted in the showcase-backend
+// gateway at /quotes/* with seeded demo quotes.
 
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +60,7 @@ import { Store } from './store.js';
 import { validateNewQuote, validateStatusChange, isValidDate, STATUSES } from './validate.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
 import { FixedWindowRateLimiter, rateLimiterFromEnv } from './rateLimit.js';
+import { quotesToCsv } from './csv.js';
 
 const DATA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'quotes.json');
 
@@ -85,6 +94,47 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       const body = { code, message, correlationId };
       if (details) body.details = details;
       send(status, body, headers);
+    };
+    const sendCsv = (csv) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="quotes.csv"',
+      });
+      res.end(csv);
+    };
+    // One filter validation for the list and the CSV export:
+    // returns the filters, or null after sending the 400. Sharing
+    // it is the point — an export that validated differently
+    // could silently leave quotes out of the accountant's file.
+    const parseListFilters = () => {
+      const status = url.searchParams.get('status') ?? undefined;
+      if (status !== undefined && !STATUSES.includes(status)) {
+        sendError(
+          400,
+          'VALIDATION_ERROR',
+          `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
+        );
+        return null;
+      }
+      const customerName = url.searchParams.get('customerName') ?? undefined;
+      if (customerName !== undefined && customerName.trim() === '') {
+        sendError(
+          400,
+          'VALIDATION_ERROR',
+          'invalid customerName: must be a non-empty string',
+        );
+        return null;
+      }
+      const expiringBefore = url.searchParams.get('expiringBefore') ?? undefined;
+      if (expiringBefore !== undefined && !isValidDate(expiringBefore)) {
+        sendError(
+          400,
+          'VALIDATION_ERROR',
+          `invalid expiringBefore: ${expiringBefore} (must be a valid date in YYYY-MM-DD format)`,
+        );
+        return null;
+      }
+      return { status, customerName, expiringBefore };
     };
     const readBody = () =>
       new Promise((resolve, reject) => {
@@ -172,31 +222,20 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       // empty list. A draft past its expiry date reads as
       // `expired` here, so ?status=draft never lists a dead quote.
       if (req.method === 'GET' && url.pathname === '/quotes') {
-        const status = url.searchParams.get('status') ?? undefined;
-        if (status !== undefined && !STATUSES.includes(status)) {
-          return sendError(
-            400,
-            'VALIDATION_ERROR',
-            `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
-          );
-        }
-        const customerName = url.searchParams.get('customerName') ?? undefined;
-        if (customerName !== undefined && customerName.trim() === '') {
-          return sendError(
-            400,
-            'VALIDATION_ERROR',
-            'invalid customerName: must be a non-empty string',
-          );
-        }
-        const expiringBefore = url.searchParams.get('expiringBefore') ?? undefined;
-        if (expiringBefore !== undefined && !isValidDate(expiringBefore)) {
-          return sendError(
-            400,
-            'VALIDATION_ERROR',
-            `invalid expiringBefore: ${expiringBefore} (must be a valid date in YYYY-MM-DD format)`,
-          );
-        }
-        return send(200, store.list({ status, customerName, expiringBefore }));
+        const filters = parseListFilters();
+        if (!filters) return;
+        return send(200, store.list(filters));
+      }
+
+      // GET /export.csv — the quote book as a CSV file, same
+      // filters and same 400s as GET /quotes (parseListFilters),
+      // same order (soonest expiry first), effective status (a
+      // past-due draft exports as `expired`). A public read like
+      // the list it exports; amounts stay in integer cents.
+      if (req.method === 'GET' && url.pathname === '/export.csv') {
+        const filters = parseListFilters();
+        if (!filters) return;
+        return sendCsv(quotesToCsv(store.list(filters)));
       }
 
       // GET /quotes/:id — one quote, or 404 when the id is unknown.

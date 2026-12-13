@@ -244,3 +244,48 @@ test("Security guardrails: SSRF block, 413 payload limit, rightmost-XFF rate lim
     await ctx.close();
   }
 });
+
+test("mounted QuoteApi: seeded quotes, summary, CSV export, demo-key write", async () => {
+  const ctx = await startTestServer();
+  try {
+    const list = await (await fetch(`${ctx.baseUrl}/quotes/quotes`)).json();
+    assert.ok(Array.isArray(list) && list.length >= 3);
+    assert.ok(list.some((q) => q.customerName === "Smith"));
+
+    const summary = await fetch(`${ctx.baseUrl}/quotes/summary`);
+    assert.equal(summary.status, 200);
+
+    const csv = await fetch(`${ctx.baseUrl}/quotes/export.csv`);
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(await csv.text(), /Smith/);
+
+    const body = {
+      customerName: "Taylor",
+      jobDescription: "Install dishwasher",
+      lineItems: [{ description: "Install + test", qty: 1, unitPriceCents: 35000 }],
+      expiryDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+    };
+    const keyless = await fetch(`${ctx.baseUrl}/quotes/quotes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(keyless.status, 401);
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const created = await fetch(`${ctx.baseUrl}/quotes/quotes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
+      body: JSON.stringify(body),
+    });
+    assert.equal(created.status, 201);
+    const quote = await created.json();
+    assert.equal(quote.status, "draft");
+    assert.equal(quote.subtotalCents, 35000);
+    assert.equal(quote.gstCents, 3500);
+    assert.equal(quote.totalCents, 38500);
+  } finally {
+    await ctx.close();
+  }
+});

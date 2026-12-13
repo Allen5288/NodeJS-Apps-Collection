@@ -654,3 +654,64 @@ describe('write rate limiting (day 4)', () => {
     }
   });
 });
+
+describe('GET /export.csv (day 5)', () => {
+  let exportServer;
+  let exportBase;
+  let exportDir;
+
+  before(async () => {
+    exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quoteapi-export-'));
+    const store = new Store(path.join(exportDir, 'quotes.json'));
+    store.add(validBody({ customerName: 'Smith', expiryDate: dateOffset(10) }));
+    store.add(validBody({ customerName: 'Jones', expiryDate: dateOffset(20) }));
+    const pastDue = store.add(validBody({ customerName: 'Brown', expiryDate: dateOffset(-1) }));
+    assert.equal(pastDue.status, 'expired'); // effective status on read
+    exportServer = createServer(store, { apiKey: API_KEY });
+    await new Promise((resolve) => exportServer.listen(0, resolve));
+    exportBase = `http://localhost:${exportServer.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise((resolve) => exportServer.close(resolve));
+    fs.rmSync(exportDir, { recursive: true, force: true });
+  });
+
+  it('exports header + rows without an API key, as a CSV download', async () => {
+    const res = await fetch(`${exportBase}/export.csv`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/csv/);
+    assert.match(res.headers.get('content-disposition'), /quotes\.csv/);
+    const lines = (await res.text()).trim().split(/\r\n/);
+    assert.equal(lines.length, 4); // header + 3 quotes
+    assert.match(lines[0], /^id,customerName,/);
+  });
+
+  it('applies the same filters as the list', async () => {
+    const byName = await (await fetch(`${exportBase}/export.csv?customerName=smi`)).text();
+    assert.match(byName, /Smith/);
+    assert.doesNotMatch(byName, /Jones/);
+    const byStatus = await (await fetch(`${exportBase}/export.csv?status=draft`)).text();
+    assert.match(byStatus, /Smith/);
+    assert.doesNotMatch(byStatus, /Brown/);
+    const byExpiry = await (
+      await fetch(`${exportBase}/export.csv?expiringBefore=${dateOffset(15)}`)
+    ).text();
+    assert.match(byExpiry, /Smith/);
+    assert.doesNotMatch(byExpiry, /Jones/);
+  });
+
+  it('exports a past-due draft as expired', async () => {
+    const csv = await (await fetch(`${exportBase}/export.csv?status=expired`)).text();
+    assert.match(csv, /Brown/);
+    assert.match(csv, /,expired,/);
+  });
+
+  it('rejects a bad filter with the same 400 shape as the list', async () => {
+    const res = await fetch(`${exportBase}/export.csv?status=nope`);
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'VALIDATION_ERROR');
+    assert.match(body.message, /invalid status/);
+  });
+});
