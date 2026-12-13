@@ -9,6 +9,8 @@ import { createServer as createInventoryServer } from "../08 - InventoryApi/src/
 import { Store as InventoryStore } from "../08 - InventoryApi/src/store.js";
 import { createServer as createTaskServer } from "../09 - TaskApi/src/server.js";
 import { Store as TaskStore } from "../09 - TaskApi/src/store.js";
+import { createServer as createQuoteServer } from "../10 - QuoteApi/src/server.js";
+import { Store as QuoteStore } from "../10 - QuoteApi/src/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_KEY = process.env.SHOWCASE_API_KEY || "showcase-demo-key";
@@ -122,6 +124,7 @@ function seedSubStores(dataRoot) {
   const bookingDir = path.join(dataRoot, "booking");
   const inventoryFile = path.join(dataRoot, "inventory.json");
   const tasksFile = path.join(dataRoot, "tasks.json");
+  const quotesFile = path.join(dataRoot, "quotes.json");
 
   fs.mkdirSync(bookingDir, { recursive: true });
   const bookingsPath = path.join(bookingDir, "bookings.json");
@@ -164,7 +167,34 @@ function seedSubStores(dataRoot) {
     taskStore.add({ title: "Send compliance cert for Newtown café", dueDate: null, priority: "low", status: "done" });
   }
 
-  return { bookingDir, inventoryStore, taskStore };
+  const quoteStore = new QuoteStore(quotesFile);
+  if (quoteStore.quotes.length === 0) {
+    const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    quoteStore.add({
+      customerName: "Smith",
+      jobDescription: "Fix leaking kitchen tap",
+      lineItems: [
+        { description: "Tap washer", qty: 2, unitPriceCents: 2500 },
+        { description: "Labour (1h)", qty: 1, unitPriceCents: 12000 },
+      ],
+      expiryDate: inDays(10),
+    });
+    const accepted = quoteStore.add({
+      customerName: "Jones",
+      jobDescription: "Replace hot water system",
+      lineItems: [{ description: "250L electric system + install", qty: 1, unitPriceCents: 185000 }],
+      expiryDate: inDays(20),
+    });
+    quoteStore.updateStatus(accepted.id, "accepted");
+    quoteStore.add({
+      customerName: "Brown",
+      jobDescription: "Clear blocked stormwater drain",
+      lineItems: [{ description: "Jet blast + camera inspection", qty: 1, unitPriceCents: 45000 }],
+      expiryDate: inDays(5),
+    });
+  }
+
+  return { bookingDir, inventoryStore, taskStore, quoteStore };
 }
 
 export function createShowcaseServer(options = {}) {
@@ -178,10 +208,11 @@ export function createShowcaseServer(options = {}) {
     process.env.BOOKING_API_KEY = DEMO_KEY;
   }
 
-  const { bookingDir, inventoryStore, taskStore } = seedSubStores(dataRoot);
+  const { bookingDir, inventoryStore, taskStore, quoteStore } = seedSubStores(dataRoot);
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
   const taskServer = createTaskServer(taskStore, { apiKey: DEMO_KEY });
+  const quoteServer = createQuoteServer(quoteStore, { apiKey: DEMO_KEY });
 
   let bookingCreates = 0;
 
@@ -278,7 +309,7 @@ export function createShowcaseServer(options = {}) {
         service: "nodejs-apps-showcase",
         region: process.env.K_SERVICE ? "us-central1" : "local",
         revision: process.env.K_REVISION || "dev",
-        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
+        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
       });
     }
 
@@ -315,7 +346,7 @@ export function createShowcaseServer(options = {}) {
       });
     }
 
-    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi
+    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi
     if (p === "/booking" || p.startsWith("/booking/")) {
       const subPath = p.slice("/booking".length) || "/";
       if (req.method === "POST" && subPath === "/bookings") {
@@ -377,6 +408,18 @@ export function createShowcaseServer(options = {}) {
         });
       }
       return forwardToSubServer(taskServer, "/tasks", req, res, url);
+    }
+
+    if (p === "/quotes" || p.startsWith("/quotes/")) {
+      const subPath = p.slice("/quotes".length) || "/";
+      if (req.method === "POST" && subPath === "/quotes" && quoteStore.quotes.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Quote sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
+      return forwardToSubServer(quoteServer, "/quotes", req, res, url);
     }
 
     // 00 - Safe Error Handling Showcase
