@@ -1,0 +1,145 @@
+// server.js — HireApi: equipment hire bookings for a Sydney
+// tool hire shop. Node's built-in http module only (no
+// framework), so the routing is visible: one handler, one switch
+// on method + path. Same shape as the QuoteApi case.
+// Day 1 (commit 1 of 5): create/list/get hire bookings. A
+// booking prices itself at creation (src/pricing.js: hire days
+// counting pickup and return, GST 10% on the hire charge only,
+// deposit held separately, one amount due at pickup) and lives
+// in data/hire-bookings.json via store.js, so a restart no
+// longer wipes the hire book. Validation lives in
+// src/validate.js; a bad body is a 422 with a details array
+// naming every problem. Every error uses the one public shape
+// (code, message, correlationId, details), so a client can log
+// the correlationId and the shop can find the request in the
+// log. POST /hire-bookings needs the API key in the `x-api-key`
+// header (src/auth.js, HIRE_API_KEY); reads stay public.
+
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Store } from './store.js';
+import { validateNewBooking, STATUSES } from './validate.js';
+import { apiKeyFromEnv, isValidKey } from './auth.js';
+
+const DATA_FILE = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'data',
+  'hire-bookings.json',
+);
+
+function createServer(store = new Store(DATA_FILE), options = {}) {
+  const apiKey = options.apiKey || apiKeyFromEnv();
+  const server = http.createServer((req, res) => {
+    const correlationId = randomUUID();
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    console.log(`${req.method} ${url.pathname} [${correlationId}]`);
+    const send = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const sendError = (status, code, message, details) => {
+      const body = { code, message, correlationId };
+      if (details) body.details = details;
+      send(status, body);
+    };
+    const readBody = () =>
+      new Promise((resolve, reject) => {
+        let raw = '';
+        req.on('data', (chunk) => {
+          raw += chunk;
+          if (raw.length > 1e6) req.destroy(); // cap body size
+        });
+        req.on('end', () => {
+          if (!raw) return resolve({});
+          try {
+            resolve(JSON.parse(raw));
+          } catch {
+            reject(new Error('invalid-json'));
+          }
+        });
+      });
+
+    // Writes need the key in the `x-api-key` header, checked
+    // before the body is read: there is no point parsing a
+    // request that is not authorised. Reads never call this.
+    const requireAuth = () => {
+      if (!isValidKey(req.headers['x-api-key'], apiKey)) {
+        sendError(401, 'UNAUTHORIZED', 'missing or invalid API key (x-api-key header)');
+        return false;
+      }
+      return true;
+    };
+
+    try {
+      if (req.method === 'GET' && url.pathname === '/health') {
+        return send(200, { status: 'ok' });
+      }
+
+      // GET /hire-bookings — the hire book, soonest pickup
+      // first. ?status= filters by exact status; an invalid
+      // value is a 400 naming what is allowed, so the client
+      // can fix the query instead of getting a silently empty
+      // list that looks like an empty yard.
+      if (req.method === 'GET' && url.pathname === '/hire-bookings') {
+        const status = url.searchParams.get('status') ?? undefined;
+        if (status !== undefined && !STATUSES.includes(status)) {
+          return sendError(
+            400,
+            'VALIDATION_ERROR',
+            `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
+          );
+        }
+        return send(200, store.list({ status }));
+      }
+
+      const getMatch =
+        req.method === 'GET' && url.pathname.match(/^\/hire-bookings\/(\d+)$/);
+      if (getMatch) {
+        const booking = store.get(Number(getMatch[1]));
+        if (!booking) return sendError(404, 'NOT_FOUND', 'hire booking not found');
+        return send(200, booking);
+      }
+
+      // POST /hire-bookings — book equipment out. The server
+      // computes hire days, GST, deposit total and the amount
+      // due at pickup; the status is always "booked".
+      if (req.method === 'POST' && url.pathname === '/hire-bookings') {
+        if (!requireAuth()) return;
+        return readBody()
+          .then((body) => {
+            const details = validateNewBooking(body);
+            if (details.length > 0) {
+              return sendError(422, 'VALIDATION_ERROR', 'validation failed', details);
+            }
+            try {
+              return send(201, store.add(body));
+            } catch (err) {
+              return sendError(500, 'INTERNAL_ERROR', err.message);
+            }
+          })
+          .catch(() => sendError(400, 'INVALID_JSON', 'body must be valid JSON'));
+      }
+
+      return sendError(404, 'NOT_FOUND', 'route not found');
+    } catch (err) {
+      console.error(`[${correlationId}]`, err);
+      return sendError(500, 'INTERNAL_ERROR', 'something went wrong');
+    }
+  });
+  return server;
+}
+
+// ESM has no require.main: run the server only when this file
+// is the entry point (not when the tests import createServer).
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT || 3003);
+  const server = createServer(new Store(DATA_FILE));
+  server.listen(port, () => {
+    console.log(`HireApi listening on http://localhost:${port}`);
+  });
+}
+
+export { createServer };
