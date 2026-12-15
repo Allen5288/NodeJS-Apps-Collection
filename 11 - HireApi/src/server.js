@@ -2,7 +2,10 @@
 // tool hire shop. Node's built-in http module only (no
 // framework), so the routing is visible: one handler, one switch
 // on method + path. Same shape as the QuoteApi case.
-// Day 1 (commit 1 of 5): create/list/get hire bookings. A
+// Day 2 (commit 2 of 5): availability — fleet counts in
+// src/availability.js stop double-booking beyond what the shop
+// owns; GET /availability advises, POST enforces with a 409.
+// Day 1: create/list/get hire bookings. A
 // booking prices itself at creation (src/pricing.js: hire days
 // counting pickup and return, GST 10% on the hire charge only,
 // deposit held separately, one amount due at pickup) and lives
@@ -20,7 +23,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewBooking, STATUSES } from './validate.js';
+import { validateNewBooking, STATUSES, isValidDate } from './validate.js';
+import { FLEET, availability, fleetEntry } from './availability.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
 
 const DATA_FILE = path.join(
@@ -95,6 +99,24 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
         return send(200, store.list({ status }));
       }
 
+      // GET /availability?equipmentName=&startDate=&endDate= —
+      // what can still go out on every day of that window. The
+      // counter checks before promising; POST checks again, so
+      // this answer is advice, not a reservation.
+      if (req.method === 'GET' && url.pathname === '/availability') {
+        const equipmentName = url.searchParams.get('equipmentName') ?? '';
+        const startDate = url.searchParams.get('startDate') ?? '';
+        const endDate = url.searchParams.get('endDate') ?? '';
+        if (!isValidDate(startDate) || !isValidDate(endDate) || endDate < startDate) {
+          return sendError(400, 'VALIDATION_ERROR', 'startDate and endDate must be valid YYYY-MM-DD dates, endDate on or after startDate');
+        }
+        const result = availability(store.list({}), equipmentName, startDate, endDate);
+        if (!result) {
+          return sendError(404, 'NOT_FOUND', `unknown equipment: ${equipmentName} (fleet: ${FLEET.map((e) => e.equipmentName).join(', ')})`);
+        }
+        return send(200, { ...result, startDate, endDate });
+      }
+
       const getMatch =
         req.method === 'GET' && url.pathname.match(/^\/hire-bookings\/(\d+)$/);
       if (getMatch) {
@@ -114,8 +136,25 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
             if (details.length > 0) {
               return sendError(422, 'VALIDATION_ERROR', 'validation failed', details);
             }
+            // Day 2: the fleet is finite. Unknown equipment is a
+            // 422 naming the catalogue; a known tool with none
+            // free on the tightest day is a 409 with the numbers,
+            // so the counter can offer different dates instead
+            // of guessing. Catalogue spelling is stored.
+            const entry = fleetEntry(body.equipmentName);
+            if (!entry) {
+              return sendError(422, 'VALIDATION_ERROR', 'validation failed', [
+                `equipmentName must be one the shop owns: ${FLEET.map((e) => e.equipmentName).join(', ')}`,
+              ]);
+            }
+            const check = availability(store.list({}), entry.equipmentName, body.startDate, body.endDate);
+            if (body.quantity > check.available) {
+              return sendError(409, 'NOT_AVAILABLE',
+                `only ${check.available} x ${entry.equipmentName} available ${body.startDate} to ${body.endDate} (tightest day ${check.peakDate}: ${check.peakBooked} of ${check.owned} booked)`,
+                [check]);
+            }
             try {
-              return send(201, store.add(body));
+              return send(201, store.add({ ...body, equipmentName: entry.equipmentName }));
             } catch (err) {
               return sendError(500, 'INTERNAL_ERROR', err.message);
             }
