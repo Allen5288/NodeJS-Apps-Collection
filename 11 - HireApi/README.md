@@ -30,6 +30,11 @@ nobody can add up when the customer is standing at the counter.
   power cut.
 - Soonest pickup first: the list is ordered by start date, so
   today's pickups are at the top without re-sorting.
+- No double-booking past the fleet: the shop owns a fixed
+  number of each tool (`src/availability.js`), and a booking
+  that would take more than that on any day of the hire is a
+  `409` with the numbers. `GET /availability` answers the same
+  question before the counter promises anything.
 - Only the shop books equipment out: creating a booking needs
   the API key in the `x-api-key` header. Reading the book stays
   public — it is read at the counter.
@@ -55,6 +60,23 @@ dates are all a 422 naming every problem. Zero dependencies:
 Node's built-in `node:http` and `node:test` only, ESM
 throughout, same shape as the QuoteApi case.
 
+## 2026-12-16 — Day 2: availability, no double-booking
+
+Commit 2 of 5. `src/availability.js` holds the fleet (eight
+tools with owned counts) and the arithmetic: for each day of
+the requested hire, sum the quantities already `booked` out;
+the tightest day decides what is still available. Bookings
+that overlap the window but not each other do not stack, and
+only `booked` hires hold equipment, so day 3's returns and
+cancellations will free tools by construction. Equipment names
+match ignoring case and extra spaces, and the catalogue
+spelling is stored. `POST /hire-bookings` now rejects unknown
+equipment with a `422` naming the fleet, and a hire beyond
+availability with a `409` (`NOT_AVAILABLE`) naming the
+tightest day. `GET /availability?equipmentName=&startDate=&endDate=`
+returns owned / peak booked / available for the window — advice
+for the counter, not a reservation; POST checks again.
+
 ## Run it
 
 ```bash
@@ -69,6 +91,7 @@ curl -X POST http://localhost:3003/hire-bookings \
   -H 'x-api-key: change-me' \
   -d '{"customerName":"Patel Constructions","equipmentName":"Concrete mixer 3.5cu ft","quantity":2,"startDate":"2026-12-18","endDate":"2026-12-20","dailyRateCents":4500,"depositCents":20000}'
 
+curl "http://localhost:3003/availability?equipmentName=Concrete%20mixer%203.5cu%20ft&startDate=2026-12-18&endDate=2026-12-20"
 curl "http://localhost:3003/hire-bookings?status=booked"
 curl http://localhost:3003/hire-bookings/1
 curl http://localhost:3003/health
@@ -80,8 +103,6 @@ reachable from anywhere but localhost.
 
 ## What I will add next
 
-- Day 2: availability — the same equipment cannot be double-booked
-  over overlapping dates beyond the quantity the shop owns.
 - Day 3: return and cancel moves (`booked` → `returned` /
   `cancelled`) with a late-return fee when the tool comes back
   after its end date.
@@ -93,9 +114,10 @@ reachable from anywhere but localhost.
 
 ## Honest limits
 
-- No equipment catalogue yet: `equipmentName` is free text on
-  day 1, so availability (day 2) needs the shop's fleet counts
-  before it can stop a double-booking.
+- The fleet is a list in code (`src/availability.js`), not
+  data the shop can edit: buying another mixer means a code
+  change until a catalogue endpoint earns its place. Counts
+  are the demo shop's, stated in that file.
 - No payments or deposit refunds: the API prices the hire and
   tracks the deposit owed; money moves by the shop's usual means.
 - No customer accounts, email or SMS: the shop confirms the
