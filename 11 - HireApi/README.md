@@ -38,6 +38,11 @@ nobody can add up when the customer is standing at the counter.
 - Only the shop books equipment out: creating a booking needs
   the API key in the `x-api-key` header. Reading the book stays
   public — it is read at the counter.
+- Returns and cancellations settle at the counter: a tool back
+  after its end date is charged per late day at the booked
+  rate plus GST, taken from the deposit, with the refund (or
+  balance still owed) stated on the booking. Returned and
+  cancelled hires free the fleet straight away.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation).
 
@@ -77,6 +82,25 @@ tightest day. `GET /availability?equipmentName=&startDate=&endDate=`
 returns owned / peak booked / available for the window — advice
 for the counter, not a reservation; POST checks again.
 
+## 2026-12-17 — Day 3: return/cancel moves with late-return fee
+
+Commit 3 of 5. `POST /hire-bookings/:id/return` and
+`POST /hire-bookings/:id/cancel` (API key required) move a
+`booked` hire to `returned` or `cancelled`; an optional
+`returnedDate` / `cancelledDate` defaults to today, must be a
+real date, and cannot be in the future (a return also cannot
+precede pickup). A late return is charged per late day, per
+unit, at the booking's own daily rate plus 10% GST
+(`computeLateFee` in `src/pricing.js`), settled against the
+deposit: `depositRefundCents` is what goes back,
+`balanceOwedCents` what is still owed when the fee outruns
+the deposit — exactly one is non-zero. Moving a booking that
+already moved is a `409 INVALID_STATE`, so a double-click
+cannot refund twice. Because availability only counts
+`booked` hires, returns and cancellations free equipment by
+construction. `?status=` now accepts `returned` and
+`cancelled` too.
+
 ## Run it
 
 ```bash
@@ -103,9 +127,6 @@ reachable from anywhere but localhost.
 
 ## What I will add next
 
-- Day 3: return and cancel moves (`booked` → `returned` /
-  `cancelled`) with a late-return fee when the tool comes back
-  after its end date.
 - Day 4: list filters (customer, equipment, out-on date) and a
   `GET /summary` of equipment out, deposits held and hires due
   back this week.
