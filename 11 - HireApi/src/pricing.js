@@ -32,4 +32,28 @@ function computePricing({ quantity, startDate, endDate, dailyRateCents, depositC
   };
 }
 
-export { hireDays, computePricing };
+// Day 3: a tool back after its end date is charged per late
+// day, per unit, at the booking's own daily rate — the rate
+// agreed at pickup, not today's price list. GST follows the
+// hire charge rule (10%, nearest cent). The deposit then
+// settles the fee: depositRefundCents is what goes back to
+// the customer, balanceOwedCents what they still owe when
+// the fee outruns the deposit. Exactly one of the two is
+// non-zero, so the counter never does subtraction in its head.
+function computeLateFee(booking, returnedDate) {
+  const lateDays = Math.max(0, hireDays(booking.endDate, returnedDate) - 1);
+  const lateFeeSubtotalCents = lateDays * booking.quantity * booking.dailyRateCents;
+  const lateFeeGstCents = Math.round(lateFeeSubtotalCents * 0.1);
+  const lateFeeTotalCents = lateFeeSubtotalCents + lateFeeGstCents;
+  const depositTotalCents = booking.quantity * booking.depositCents;
+  return {
+    lateDays,
+    lateFeeSubtotalCents,
+    lateFeeGstCents,
+    lateFeeTotalCents,
+    depositRefundCents: Math.max(0, depositTotalCents - lateFeeTotalCents),
+    balanceOwedCents: Math.max(0, lateFeeTotalCents - depositTotalCents),
+  };
+}
+
+export { hireDays, computePricing, computeLateFee };
