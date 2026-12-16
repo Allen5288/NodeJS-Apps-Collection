@@ -11,7 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { computePricing } from './pricing.js';
+import { computePricing, computeLateFee } from './pricing.js';
 
 // Corruption rule: a corrupt file must never wipe the shop's
 // data. If the file cannot be parsed we start EMPTY (the API
@@ -103,6 +103,32 @@ class Store {
       throw err;
     }
     return this.present(booking);
+  }
+
+  // Day 3 moves. Only a `booked` hire can move; anything else
+  // returns { error: 'invalid-state' } and an unknown id
+  // { error: 'not-found' }, so the server maps them to 409
+  // and 404 without guessing. The change is rolled back if
+  // the save fails, same rule as add(): the book must not
+  // claim a return the disk refused. Returned/cancelled
+  // hires stop holding equipment because availability only
+  // counts `booked` (day 2), so the fleet frees itself.
+  move(id, patch) {
+    const booking = this.bookings.find((row) => row.id === id);
+    if (!booking) return { error: 'not-found' };
+    if (booking.status !== 'booked') return { error: 'invalid-state', status: booking.status };
+    const before = { ...booking };
+    Object.assign(booking, patch, { updatedAt: new Date().toISOString() });
+    try { this.save(); } catch (err) { Object.assign(booking, before); throw err; }
+    return { booking: this.present(booking) };
+  }
+  returnBooking(id, returnedDate) {
+    const booking = this.bookings.find((row) => row.id === id);
+    if (!booking) return { error: 'not-found' };
+    return this.move(id, { status: 'returned', returnedDate, ...computeLateFee(booking, returnedDate) });
+  }
+  cancelBooking(id, cancelledDate) {
+    return this.move(id, { status: 'cancelled', cancelledDate });
   }
 
   get(id) {

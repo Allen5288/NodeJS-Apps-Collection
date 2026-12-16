@@ -17,10 +17,11 @@ const BOOKING_FIELDS = [
   'dailyRateCents',
   'depositCents',
 ];
-// Day 1 creates every booking as `booked`. The list is defined
-// here so GET /hire-bookings?status= validates against the same
-// names the store writes; later days add the return/cancel moves.
-const STATUSES = ['booked'];
+// Day 1 creates every booking as `booked`; day 3 adds the
+// return/cancel moves. The list is defined here so
+// GET /hire-bookings?status= validates against the same
+// names the store writes.
+const STATUSES = ['booked', 'returned', 'cancelled'];
 const MAX_HIRE_DAYS = 90;
 const MAX_QUANTITY = 100;
 
@@ -108,4 +109,34 @@ function validateNewBooking(body, today = todayString()) {
   return details;
 }
 
-export { STATUSES, MAX_HIRE_DAYS, MAX_QUANTITY, todayString, isValidDate, validateNewBooking };
+// Day 3 move bodies: POST .../return takes an optional
+// returnedDate, POST .../cancel an optional cancelledDate;
+// both default to today at the server. A move date must be a
+// real calendar date and not in the future — the book records
+// what happened, not what might. A return before the pickup
+// day is rejected here; cancelling before pickup is the
+// normal case, so cancel has no such rule.
+function validateMove(body, field, today = todayString()) {
+  const details = [];
+  if (body === undefined || body === null) return details;
+  if (!isPlainObject(body)) return ['body must be a JSON object'];
+  for (const f of unknownFields(body, [field])) details.push(`unknown field: ${f}`);
+  if (body[field] !== undefined) {
+    if (!isValidDate(body[field])) details.push(`${field} must be a valid date in YYYY-MM-DD format`);
+    else if (body[field] > today) details.push(`${field} must not be in the future`);
+  }
+  return details;
+}
+function validateReturn(body, booking, today = todayString()) {
+  const details = validateMove(body, 'returnedDate', today);
+  const returnedDate = (body && body.returnedDate) || today;
+  if (details.length === 0 && returnedDate < booking.startDate) {
+    details.push('returnedDate must not be before startDate');
+  }
+  return details;
+}
+function validateCancel(body, today = todayString()) {
+  return validateMove(body, 'cancelledDate', today);
+}
+
+export { STATUSES, MAX_HIRE_DAYS, MAX_QUANTITY, todayString, isValidDate, validateNewBooking, validateReturn, validateCancel };

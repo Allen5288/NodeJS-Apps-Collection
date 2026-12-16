@@ -101,7 +101,7 @@ describe('HireApi day 1', () => {
   it('404s an unknown id/route and 400s an invalid status filter', async () => {
     assert.equal((await request('GET', '/hire-bookings/9999')).status, 404);
     assert.equal((await request('GET', '/nope')).status, 404);
-    const badFilter = await request('GET', '/hire-bookings?status=returned');
+    const badFilter = await request('GET', '/hire-bookings?status=overdue');
     assert.equal(badFilter.status, 400);
     assert.ok(badFilter.json.message.includes('booked'));
   });

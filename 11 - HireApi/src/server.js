@@ -2,6 +2,8 @@
 // tool hire shop. Node's built-in http module only (no
 // framework), so the routing is visible: one handler, one switch
 // on method + path. Same shape as the QuoteApi case.
+// Day 3 (commit 3 of 5): return/cancel moves with a
+// late-return fee settled against the deposit.
 // Day 2 (commit 2 of 5): availability — fleet counts in
 // src/availability.js stop double-booking beyond what the shop
 // owns; GET /availability advises, POST enforces with a 409.
@@ -23,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { validateNewBooking, STATUSES, isValidDate } from './validate.js';
+import { validateNewBooking, validateReturn, validateCancel, STATUSES, isValidDate, todayString } from './validate.js';
 import { FLEET, availability, fleetEntry } from './availability.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
 
@@ -36,6 +38,9 @@ const DATA_FILE = path.join(
 
 function createServer(store = new Store(DATA_FILE), options = {}) {
   const apiKey = options.apiKey || apiKeyFromEnv();
+  // Injectable today so a late return is testable even though
+  // creation forbids past start dates.
+  const today = () => options.today || todayString();
   const server = http.createServer((req, res) => {
     const correlationId = randomUUID();
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -132,7 +137,7 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
         if (!requireAuth()) return;
         return readBody()
           .then((body) => {
-            const details = validateNewBooking(body);
+            const details = validateNewBooking(body, today());
             if (details.length > 0) {
               return sendError(422, 'VALIDATION_ERROR', 'validation failed', details);
             }
@@ -160,6 +165,38 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
             }
           })
           .catch(() => sendError(400, 'INVALID_JSON', 'body must be valid JSON'));
+      }
+
+      // POST /hire-bookings/:id/return and .../cancel — day 3
+      // moves. API key required like every write. Optional
+      // returnedDate/cancelledDate defaults to today; a late
+      // return prices the fee and the deposit settlement onto
+      // the booking. A booking that already moved is a 409,
+      // so a double-click at the counter cannot refund twice.
+      const moveMatch = req.method === 'POST' &&
+        url.pathname.match(/^\/hire-bookings\/(\d+)\/(return|cancel)$/);
+      if (moveMatch) {
+        if (!requireAuth()) return;
+        const id = Number(moveMatch[1]);
+        const action = moveMatch[2];
+        return readBody().then((body) => {
+          const existing = store.get(id);
+          if (!existing) return sendError(404, 'NOT_FOUND', 'hire booking not found');
+          const details = action === 'return'
+            ? validateReturn(body, existing, today())
+            : validateCancel(body, today());
+          if (details.length > 0) return sendError(422, 'VALIDATION_ERROR', 'validation failed', details);
+          try {
+            const result = action === 'return'
+              ? store.returnBooking(id, body.returnedDate || today())
+              : store.cancelBooking(id, body.cancelledDate || today());
+            if (result.error === 'invalid-state') {
+              return sendError(409, 'INVALID_STATE', `booking is already ${result.status}`);
+            }
+            if (result.error) return sendError(404, 'NOT_FOUND', 'hire booking not found');
+            return send(200, result.booking);
+          } catch (err) { return sendError(500, 'INTERNAL_ERROR', err.message); }
+        }).catch(() => sendError(400, 'INVALID_JSON', 'body must be valid JSON'));
       }
 
       return sendError(404, 'NOT_FOUND', 'route not found');
