@@ -4,6 +4,9 @@
 // on method + path. Same shape as the QuoteApi case.
 // Day 3 (commit 3 of 5): return/cancel moves with a
 // late-return fee settled against the deposit.
+// Day 4 (commit 4 of 5): list filters (customer, equipment,
+// out-on date) and GET /summary for the counter — equipment
+// out today, deposits held, hires due back this week, overdue.
 // Day 2 (commit 2 of 5): availability — fleet counts in
 // src/availability.js stop double-booking beyond what the shop
 // owns; GET /availability advises, POST enforces with a 409.
@@ -87,11 +90,14 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
         return send(200, { status: 'ok' });
       }
 
-      // GET /hire-bookings — the hire book, soonest pickup
-      // first. ?status= filters by exact status; an invalid
-      // value is a 400 naming what is allowed, so the client
-      // can fix the query instead of getting a silently empty
-      // list that looks like an empty yard.
+// GET /hire-bookings — the hire book, soonest pickup
+      // first. Filters combine: ?status= exact status,
+      // ?customer= and ?equipment= case-insensitive substrings
+      // (the counter types part of a name), ?outOn=YYYY-MM-DD
+      // hires covering that date. An invalid status or date is
+      // a 400 naming what is allowed, so the client can fix
+      // the query instead of getting a silently empty list
+      // that looks like an empty yard.
       if (req.method === 'GET' && url.pathname === '/hire-bookings') {
         const status = url.searchParams.get('status') ?? undefined;
         if (status !== undefined && !STATUSES.includes(status)) {
@@ -101,7 +107,48 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
             `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
           );
         }
-        return send(200, store.list({ status }));
+        const outOn = url.searchParams.get('outOn') ?? undefined;
+        if (outOn !== undefined && !isValidDate(outOn)) {
+          return sendError(400, 'VALIDATION_ERROR', `invalid outOn: ${outOn} (must be a valid YYYY-MM-DD date)`);
+        }
+        const customer = (url.searchParams.get('customer') ?? '').trim().toLowerCase();
+        const equipment = (url.searchParams.get('equipment') ?? '').trim().toLowerCase();
+        const rows = store.list({ status }).filter((b) =>
+          (!customer || b.customerName.toLowerCase().includes(customer)) &&
+          (!equipment || b.equipmentName.toLowerCase().includes(equipment)) &&
+          (!outOn || (b.startDate <= outOn && outOn <= b.endDate)));
+        return send(200, rows);
+      }
+
+      // GET /summary — the counter at a glance, computed from
+      // booked hires only (returned/cancelled hold nothing):
+      // units out today, deposits still held, hires due back
+      // in the next seven days including today, and overdue
+      // hires still out past their end date.
+      if (req.method === 'GET' && url.pathname === '/summary') {
+        const day = today();
+        const weekEnd = new Date(`${day}T00:00:00Z`);
+        weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
+        const weekEndStr = weekEnd.toISOString().slice(0, 10);
+        const booked = store.list({ status: 'booked' });
+        const brief = (b) => ({
+          id: b.id, customerName: b.customerName,
+          equipmentName: b.equipmentName, quantity: b.quantity,
+          startDate: b.startDate, endDate: b.endDate,
+        });
+        const dueBack = booked.filter((b) => b.endDate >= day && b.endDate <= weekEndStr);
+        const overdue = booked.filter((b) => b.endDate < day);
+        return send(200, {
+          date: day,
+          equipmentOut: booked
+            .filter((b) => b.startDate <= day && day <= b.endDate)
+            .reduce((sum, b) => sum + b.quantity, 0),
+          depositsHeldCents: booked.reduce((sum, b) => sum + b.depositTotalCents, 0),
+          hiresDueBackThisWeek: dueBack.length,
+          dueBack: dueBack.map(brief),
+          overdueHires: overdue.length,
+          overdue: overdue.map(brief),
+        });
       }
 
       // GET /availability?equipmentName=&startDate=&endDate= —
