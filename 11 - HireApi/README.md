@@ -43,6 +43,10 @@ nobody can add up when the customer is standing at the counter.
   rate plus GST, taken from the deposit, with the refund (or
   balance still owed) stated on the booking. Returned and
   cancelled hires free the fleet straight away.
+- Find a hire fast: the list filters by customer, equipment
+  and out-on date, combined with status.
+- The counter at a glance: `GET /summary` — equipment out
+  today, deposits held, hires due back this week, overdue.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation).
 
@@ -101,6 +105,20 @@ cannot refund twice. Because availability only counts
 construction. `?status=` now accepts `returned` and
 `cancelled` too.
 
+## 2026-12-18 — Day 4: list filters and counter summary
+
+Commit 4 of 5. `GET /hire-bookings` gains `?customer=` and
+`?equipment=` case-insensitive substring filters and an
+`?outOn=YYYY-MM-DD` filter for hires covering that date, all
+combined with the existing `?status=` filter; an invalid
+status or out-on date is a 400 naming what is allowed.
+`GET /summary` reports, from booked hires only: equipment
+units out today, deposits still held, hires due back in the
+next seven days including today (with the list), and overdue
+hires still out past their end date. New tests in
+`test/filters-summary.test.js` pin today so out/due/overdue
+are exact.
+
 ## Run it
 
 ```bash
@@ -127,9 +145,6 @@ reachable from anywhere but localhost.
 
 ## What I will add next
 
-- Day 4: list filters (customer, equipment, out-on date) and a
-  `GET /summary` of equipment out, deposits held and hires due
-  back this week.
 - Day 5: `GET /export.csv` for the accountant, write rate
   limiting, and mounting in the showcase gateway.
 
