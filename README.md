@@ -57,11 +57,11 @@ Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer c
 
 ### 11. [HireApi](./11%20-%20HireApi/README.md)
 
-Equipment hire bookings for a Sydney tool hire shop: hire dates counting pickup and return, daily rates and deposits in integer cents, GST on the hire charge only, one amount due at pickup, `x-api-key` auth on writes, and durable JSON persistence. Day 1 of 5: create/list/get.
+Equipment hire bookings for a Sydney tool hire shop: hire dates counting pickup and return, daily rates and deposits in integer cents, GST on the hire charge only, one amount due at pickup, fleet availability with no double-booking, return/cancel moves with a late-return fee settled against the deposit, list filters, `GET /summary` for the counter, `GET /export.csv` for the accountant, per-IP write rate limiting, `x-api-key` auth on writes, and durable JSON persistence. Mounted in the showcase gateway at `/hire/*`.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
-Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, and `10 - QuoteApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
+Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, and `11 - HireApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
 
 <!-- Additional projects will be added here as the collection grows -->
 
