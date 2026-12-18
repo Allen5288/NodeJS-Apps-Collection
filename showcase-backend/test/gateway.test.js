@@ -289,3 +289,53 @@ test("mounted QuoteApi: seeded quotes, summary, CSV export, demo-key write", asy
     await ctx.close();
   }
 });
+
+test("mounted HireApi: seeded hires, summary, CSV export, demo-key write", async () => {
+  const ctx = await startTestServer();
+  try {
+    const list = await (await fetch(`${ctx.baseUrl}/hire/hire-bookings`)).json();
+    assert.ok(Array.isArray(list) && list.length >= 3);
+    assert.ok(list.some((b) => b.customerName === "Patel Constructions"));
+
+    const summary = await fetch(`${ctx.baseUrl}/hire/summary`);
+    assert.equal(summary.status, 200);
+
+    const csv = await fetch(`${ctx.baseUrl}/hire/export.csv`);
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(await csv.text(), /Patel Constructions/);
+
+    const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    const body = {
+      customerName: "Taylor Landscaping",
+      equipmentName: "Wheelbarrow",
+      quantity: 2,
+      startDate: inDays(1),
+      endDate: inDays(2),
+      dailyRateCents: 1500,
+      depositCents: 5000,
+    };
+    const keyless = await fetch(`${ctx.baseUrl}/hire/hire-bookings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(keyless.status, 401);
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const created = await fetch(`${ctx.baseUrl}/hire/hire-bookings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
+      body: JSON.stringify(body),
+    });
+    assert.equal(created.status, 201);
+    const booking = await created.json();
+    assert.equal(booking.status, "booked");
+    assert.equal(booking.hireDays, 2);
+    // 2 days x 2 units x 1500c = 6000c, GST 600c, deposit 10000c.
+    assert.equal(booking.hireTotalCents, 6600);
+    assert.equal(booking.amountDueAtPickupCents, 16600);
+  } finally {
+    await ctx.close();
+  }
+});

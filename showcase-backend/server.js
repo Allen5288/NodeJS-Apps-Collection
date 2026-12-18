@@ -11,6 +11,8 @@ import { createServer as createTaskServer } from "../09 - TaskApi/src/server.js"
 import { Store as TaskStore } from "../09 - TaskApi/src/store.js";
 import { createServer as createQuoteServer } from "../10 - QuoteApi/src/server.js";
 import { Store as QuoteStore } from "../10 - QuoteApi/src/store.js";
+import { createServer as createHireServer } from "../11 - HireApi/src/server.js";
+import { Store as HireStore } from "../11 - HireApi/src/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_KEY = process.env.SHOWCASE_API_KEY || "showcase-demo-key";
@@ -125,6 +127,7 @@ function seedSubStores(dataRoot) {
   const inventoryFile = path.join(dataRoot, "inventory.json");
   const tasksFile = path.join(dataRoot, "tasks.json");
   const quotesFile = path.join(dataRoot, "quotes.json");
+  const hireFile = path.join(dataRoot, "hire-bookings.json");
 
   fs.mkdirSync(bookingDir, { recursive: true });
   const bookingsPath = path.join(bookingDir, "bookings.json");
@@ -194,7 +197,39 @@ function seedSubStores(dataRoot) {
     });
   }
 
-  return { bookingDir, inventoryStore, taskStore, quoteStore };
+  const hireStore = new HireStore(hireFile);
+  if (hireStore.bookings.length === 0) {
+    const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    hireStore.add({
+      customerName: "Patel Constructions",
+      equipmentName: "Concrete mixer 3.5cu ft",
+      quantity: 2,
+      startDate: inDays(1),
+      endDate: inDays(3),
+      dailyRateCents: 4500,
+      depositCents: 20000,
+    });
+    hireStore.add({
+      customerName: "Nguyen Builders",
+      equipmentName: "Plate compactor",
+      quantity: 1,
+      startDate: inDays(0),
+      endDate: inDays(2),
+      dailyRateCents: 6000,
+      depositCents: 25000,
+    });
+    hireStore.add({
+      customerName: "Smith Renovations",
+      equipmentName: "Extension ladder 6m",
+      quantity: 1,
+      startDate: inDays(5),
+      endDate: inDays(6),
+      dailyRateCents: 2500,
+      depositCents: 10000,
+    });
+  }
+
+  return { bookingDir, inventoryStore, taskStore, quoteStore, hireStore };
 }
 
 export function createShowcaseServer(options = {}) {
@@ -208,11 +243,12 @@ export function createShowcaseServer(options = {}) {
     process.env.BOOKING_API_KEY = DEMO_KEY;
   }
 
-  const { bookingDir, inventoryStore, taskStore, quoteStore } = seedSubStores(dataRoot);
+  const { bookingDir, inventoryStore, taskStore, quoteStore, hireStore } = seedSubStores(dataRoot);
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
   const taskServer = createTaskServer(taskStore, { apiKey: DEMO_KEY });
   const quoteServer = createQuoteServer(quoteStore, { apiKey: DEMO_KEY });
+  const hireServer = createHireServer(hireStore, { apiKey: DEMO_KEY });
 
   let bookingCreates = 0;
 
@@ -309,7 +345,7 @@ export function createShowcaseServer(options = {}) {
         service: "nodejs-apps-showcase",
         region: process.env.K_SERVICE ? "us-central1" : "local",
         revision: process.env.K_REVISION || "dev",
-        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
+        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/hire/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
       });
     }
 
@@ -346,7 +382,7 @@ export function createShowcaseServer(options = {}) {
       });
     }
 
-    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi
+    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi, 11 - HireApi
     if (p === "/booking" || p.startsWith("/booking/")) {
       const subPath = p.slice("/booking".length) || "/";
       if (req.method === "POST" && subPath === "/bookings") {
@@ -420,6 +456,18 @@ export function createShowcaseServer(options = {}) {
         });
       }
       return forwardToSubServer(quoteServer, "/quotes", req, res, url);
+    }
+
+    if (p === "/hire" || p.startsWith("/hire/")) {
+      const subPath = p.slice("/hire".length) || "/";
+      if (req.method === "POST" && subPath === "/hire-bookings" && hireStore.bookings.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Hire sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
+      return forwardToSubServer(hireServer, "/hire", req, res, url);
     }
 
     // 00 - Safe Error Handling Showcase

@@ -2,6 +2,10 @@
 // tool hire shop. Node's built-in http module only (no
 // framework), so the routing is visible: one handler, one switch
 // on method + path. Same shape as the QuoteApi case.
+// Day 5 (commit 5 of 5): GET /export.csv for the accountant
+// (same filters as the list), per-IP write rate limiting
+// (src/rateLimit.js, 429 + Retry-After), and mounting in the
+// showcase gateway at /hire/* — case finished.
 // Day 3 (commit 3 of 5): return/cancel moves with a
 // late-return fee settled against the deposit.
 // Day 4 (commit 4 of 5): list filters (customer, equipment,
@@ -31,6 +35,8 @@ import { Store } from './store.js';
 import { validateNewBooking, validateReturn, validateCancel, STATUSES, isValidDate, todayString } from './validate.js';
 import { FLEET, availability, fleetEntry } from './availability.js';
 import { apiKeyFromEnv, isValidKey } from './auth.js';
+import { FixedWindowRateLimiter, rateLimiterFromEnv } from './rateLimit.js';
+import { bookingsToCsv } from './csv.js';
 
 const DATA_FILE = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -44,18 +50,39 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
   // Injectable today so a late return is testable even though
   // creation forbids past start dates.
   const today = () => options.today || todayString();
+  // Rate limiting is injectable the same way the key is: tests
+  // pass a small { max, windowMs } (or a ready limiter) and an
+  // options.now clock, pass `false` to disable it, and
+  // production leaves it unset so the environment decides
+  // (src/rateLimit.js). The earlier suites make far fewer than
+  // the default 60 writes a minute, so they run unchanged.
+  const rateLimiter = options.rateLimit === false
+    ? null
+    : options.rateLimit instanceof FixedWindowRateLimiter
+      ? options.rateLimit
+      : options.rateLimit
+        ? new FixedWindowRateLimiter(options.rateLimit)
+        : rateLimiterFromEnv();
+  const nowMs = () => (options.now ? options.now() : Date.now());
   const server = http.createServer((req, res) => {
     const correlationId = randomUUID();
     const url = new URL(req.url, `http://${req.headers.host}`);
     console.log(`${req.method} ${url.pathname} [${correlationId}]`);
-    const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     };
-    const sendError = (status, code, message, details) => {
+    const sendError = (status, code, message, details, headers) => {
       const body = { code, message, correlationId };
       if (details) body.details = details;
-      send(status, body);
+      send(status, body, headers);
+    };
+    const sendCsv = (csv) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="hire-bookings.csv"',
+      });
+      res.end(csv);
     };
     const readBody = () =>
       new Promise((resolve, reject) => {
@@ -85,6 +112,31 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       return true;
     };
 
+    // Writes are rate-limited per client IP, checked before
+    // auth: a write with a wrong key still costs a key check
+    // (and, if it got through, a disk fsync), and limiting
+    // only authorised writes would leave key guessing
+    // unlimited. Every write attempt counts. Over the limit
+    // is a 429 in the usual error shape, with Retry-After
+    // (whole seconds until the window resets). The client
+    // address is the socket address only — X-Forwarded-For
+    // is not trusted, because any client can send it (see
+    // src/rateLimit.js). Reads never call this.
+    const checkWriteRateLimit = () => {
+      if (!rateLimiter) return true;
+      const clientIp = req.socket.remoteAddress || 'unknown';
+      const result = rateLimiter.check(clientIp, nowMs());
+      if (result.allowed) return true;
+      sendError(
+        429,
+        'RATE_LIMITED',
+        `too many write requests — retry in ${result.retryAfterSeconds} second(s)`,
+        undefined,
+        { 'Retry-After': String(result.retryAfterSeconds) },
+      );
+      return false;
+    };
+
     try {
       if (req.method === 'GET' && url.pathname === '/health') {
         return send(200, { status: 'ok' });
@@ -97,27 +149,47 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       // hires covering that date. An invalid status or date is
       // a 400 naming what is allowed, so the client can fix
       // the query instead of getting a silently empty list
-      // that looks like an empty yard.
-      if (req.method === 'GET' && url.pathname === '/hire-bookings') {
+      // that looks like an empty yard. Day 5: the parsing
+      // lives in filteredBookings() so GET /export.csv reuses
+      // exactly the same filters and the same 400s — the file
+      // the accountant gets can never disagree with the list
+      // the counter saw. Returns null after sending the 400.
+      const filteredBookings = () => {
         const status = url.searchParams.get('status') ?? undefined;
         if (status !== undefined && !STATUSES.includes(status)) {
-          return sendError(
+          sendError(
             400,
             'VALIDATION_ERROR',
             `invalid status: ${status} (must be one of: ${STATUSES.join(', ')})`,
           );
+          return null;
         }
         const outOn = url.searchParams.get('outOn') ?? undefined;
         if (outOn !== undefined && !isValidDate(outOn)) {
-          return sendError(400, 'VALIDATION_ERROR', `invalid outOn: ${outOn} (must be a valid YYYY-MM-DD date)`);
+          sendError(400, 'VALIDATION_ERROR', `invalid outOn: ${outOn} (must be a valid YYYY-MM-DD date)`);
+          return null;
         }
         const customer = (url.searchParams.get('customer') ?? '').trim().toLowerCase();
         const equipment = (url.searchParams.get('equipment') ?? '').trim().toLowerCase();
-        const rows = store.list({ status }).filter((b) =>
+        return store.list({ status }).filter((b) =>
           (!customer || b.customerName.toLowerCase().includes(customer)) &&
           (!equipment || b.equipmentName.toLowerCase().includes(equipment)) &&
           (!outOn || (b.startDate <= outOn && outOn <= b.endDate)));
+      };
+      if (req.method === 'GET' && url.pathname === '/hire-bookings') {
+        const rows = filteredBookings();
+        if (!rows) return;
         return send(200, rows);
+      }
+
+      // GET /export.csv — the hire book as a CSV file for the
+      // accountant: same filters, same 400s, same order as
+      // the list, amounts in integer cents as stored. A
+      // public read like the list it exports.
+      if (req.method === 'GET' && url.pathname === '/export.csv') {
+        const rows = filteredBookings();
+        if (!rows) return;
+        return sendCsv(bookingsToCsv(rows));
       }
 
       // GET /summary — the counter at a glance, computed from
@@ -181,6 +253,7 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       // computes hire days, GST, deposit total and the amount
       // due at pickup; the status is always "booked".
       if (req.method === 'POST' && url.pathname === '/hire-bookings') {
+        if (!checkWriteRateLimit()) return;
         if (!requireAuth()) return;
         return readBody()
           .then((body) => {
@@ -223,6 +296,7 @@ function createServer(store = new Store(DATA_FILE), options = {}) {
       const moveMatch = req.method === 'POST' &&
         url.pathname.match(/^\/hire-bookings\/(\d+)\/(return|cancel)$/);
       if (moveMatch) {
+        if (!checkWriteRateLimit()) return;
         if (!requireAuth()) return;
         const id = Number(moveMatch[1]);
         const action = moveMatch[2];
