@@ -47,6 +47,12 @@ nobody can add up when the customer is standing at the counter.
   and out-on date, combined with status.
 - The counter at a glance: `GET /summary` — equipment out
   today, deposits held, hires due back this week, overdue.
+- The accountant gets a file: `GET /export.csv` exports the
+  hire book with the same filters as the list, amounts in
+  integer cents, settlement columns blank until a return.
+- Writes cannot be hammered: booking and return/cancel are
+  rate-limited per client IP (default 60/minute), `429` with
+  `Retry-After` over the limit; reads stay unlimited.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation).
 
@@ -119,6 +125,33 @@ hires still out past their end date. New tests in
 `test/filters-summary.test.js` pin today so out/due/overdue
 are exact.
 
+## 2026-12-19 — Day 5: CSV export, write rate limiting, gateway mount — case finished
+
+Commit 5 of 5, case finished. `GET /export.csv` serves the
+hire book as an RFC 4180 CSV file (`src/csv.js`: comma/quote/
+line-break fields quoted, quotes doubled, CRLF rows, a
+leading `=`/`+`/`-`/`@` neutralised so a customer name cannot
+become a spreadsheet formula). It reuses the list's filter
+parsing exactly — same `?status=`, `?customer=`,
+`?equipment=`, `?outOn=`, same 400s, same soonest-pickup
+order — so the file can never disagree with the list.
+Amounts stay integer cents as stored; the late-return
+settlement columns are blank, not zero, until a booking is
+returned. Writes are rate-limited per client IP
+(`src/rateLimit.js`, fixed window, default 60/minute,
+`HIRE_RATE_LIMIT_MAX` / `HIRE_RATE_LIMIT_WINDOW_MS` to tune,
+`0` to disable), checked before the API key so key guessing
+counts too; over the limit is a `429 RATE_LIMITED` with
+`Retry-After`. Per-IP rather than per-key: there is one key,
+so a per-key bucket would be one global bucket a runaway
+script could spend for everyone. `X-Forwarded-For` is not
+trusted — any client can send it. The API is also mounted in
+the showcase gateway at `/hire/*` with seeded hires and the
+same 50-record sandbox cap as the other cases; the gateway
+Dockerfile now copies this case (and QuoteApi, whose copy
+lines were missing). Tests: 59/59 in this folder (14 new),
+gateway 8/8.
+
 ## Run it
 
 ```bash
@@ -135,6 +168,7 @@ curl -X POST http://localhost:3003/hire-bookings \
 
 curl "http://localhost:3003/availability?equipmentName=Concrete%20mixer%203.5cu%20ft&startDate=2026-12-18&endDate=2026-12-20"
 curl "http://localhost:3003/hire-bookings?status=booked"
+curl "http://localhost:3003/export.csv?status=booked" -o hire-bookings.csv
 curl http://localhost:3003/hire-bookings/1
 curl http://localhost:3003/health
 ```
@@ -143,10 +177,15 @@ Without `HIRE_API_KEY` the server uses the documented dev
 default `dev-key-change-me` — set a real key before the API is
 reachable from anywhere but localhost.
 
-## What I will add next
+## Case finished
 
-- Day 5: `GET /export.csv` for the accountant, write rate
-  limiting, and mounting in the showcase gateway.
+All five commits are in: create/list/get with pricing,
+availability, return/cancel with late fees, filters and
+summary, then CSV export, write rate limiting and the
+gateway mount. The API runs end to end for the counter:
+book equipment out without double-booking the fleet, settle
+the deposit on return, see the day at a glance, and hand
+the accountant a file.
 
 ## Honest limits
 
@@ -161,3 +200,9 @@ reachable from anywhere but localhost.
 - Single file, single process: `data/hire-bookings.json` suits
   one shop counter, not concurrent writers.
 - The dev API key is a placeholder, not a secret.
+- The rate limiter is in-memory and per-process: a restart
+  resets the windows, and clients behind one NAT share a
+  bucket. It damps abuse; it is not a billing quota.
+- The CSV export is a public read like the list it exports:
+  anyone who can read the hire book can download it. Put
+  both behind the shop's network or a proxy if that matters.
