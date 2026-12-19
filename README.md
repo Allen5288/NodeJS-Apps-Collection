@@ -59,6 +59,10 @@ Priced quotes for a Sydney sole-trader plumber: line items, GST 10% in integer c
 
 Equipment hire bookings for a Sydney tool hire shop: hire dates counting pickup and return, daily rates and deposits in integer cents, GST on the hire charge only, one amount due at pickup, fleet availability with no double-booking, return/cancel moves with a late-return fee settled against the deposit, list filters, `GET /summary` for the counter, `GET /export.csv` for the accountant, per-IP write rate limiting, `x-api-key` auth on writes, and durable JSON persistence. Mounted in the showcase gateway at `/hire/*`.
 
+### 12. [PetBoardingApi](./12%20-%20PetBoardingApi/README.md)
+
+Pet boarding bookings for a Sydney pet-boarding business: pet and owner details, stays priced per night stayed (collection day not charged) with GST in integer cents, a fixed number of kennel places per night so the book cannot overfill, `GET /availability` before promising a place, `x-api-key` auth on writes, and durable JSON persistence.
+
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
 Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, and `11 - HireApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
