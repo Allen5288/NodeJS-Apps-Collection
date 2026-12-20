@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { capacityFor, DEFAULT_CAPACITY_PER_NIGHT } from "./capacity.js";
+import { cancel, checkIn, checkOut, STATUSES } from "./lifecycle.js";
 import { computeStay } from "./pricing.js";
 import { BookingStore } from "./store.js";
 import {
@@ -11,7 +12,6 @@ import {
 } from "./validate.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
-const STATUSES = ["booked"];
 
 function todayInSydney() {
   return new Intl.DateTimeFormat("en-CA", {
@@ -179,6 +179,34 @@ export function createApp({
         const booking = store.get(Number(bookingMatch[1]));
         if (!booking) return sendError(res, 404, "NOT_FOUND", "booking not found");
         return sendJson(res, 200, booking);
+      }
+
+      const moveMatch = /^\/pet-bookings\/(\d+)\/(check-in|check-out|cancel)$/.exec(path);
+      if (moveMatch) {
+        if (req.method !== "POST") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use POST");
+        if (req.headers["x-api-key"] !== apiKey) {
+          return sendError(res, 401, "UNAUTHORISED", "a valid x-api-key header is required");
+        }
+        const booking = store.get(Number(moveMatch[1]));
+        if (!booking) return sendError(res, 404, "NOT_FOUND", "booking not found");
+        const input = await readJsonBody(req);
+        if (input === null || typeof input !== "object" || Array.isArray(input)) {
+          return sendError(res, 422, "VALIDATION_FAILED", "body must be a JSON object");
+        }
+        const action = moveMatch[2];
+        const allowed = action === "cancel" ? ["date", "reason"] : ["date"];
+        const unknown = Object.keys(input).filter((key) => !allowed.includes(key));
+        if (unknown.length > 0) {
+          return sendError(res, 422, "VALIDATION_FAILED", "move is not valid",
+            unknown.map((key) => `unknown field: ${key}`));
+        }
+        const move = { "check-in": checkIn, "check-out": checkOut, cancel }[action];
+        const result = move(booking, { date: input.date, reason: input.reason, today: todayValue() });
+        if (result.error) {
+          return sendError(res, result.status, result.code, result.error,
+            result.code === "INVALID_TRANSITION" ? { status: booking.status, action } : undefined);
+        }
+        return sendJson(res, 200, store.update(booking.id, result.booking));
       }
 
       return sendError(res, 404, "NOT_FOUND", "route not found");

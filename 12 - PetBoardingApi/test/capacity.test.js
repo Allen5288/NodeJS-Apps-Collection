@@ -31,7 +31,8 @@ test("stays that overlap the window but not each other do not stack", () => {
   assert.equal(result.available, 1);
 });
 
-test("only booked stays hold a kennel", () => {
+test("booked and checked_in stays hold a kennel; cancelled frees it", () => {
+  assert.equal(capacityFor([booked("2026-12-24", "2026-12-27", "checked_in")], "2026-12-24", "2026-12-27", 1).available, 0);
   const bookings = [booked("2026-12-24", "2026-12-27", "cancelled")];
   const result = capacityFor(bookings, "2026-12-24", "2026-12-27", 1);
   assert.equal(result.peakBooked, 0);

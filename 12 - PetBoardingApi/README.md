@@ -40,9 +40,18 @@ week of the year.
   cut.
 - Soonest check-in first: the list is ordered by check-in date,
   so today's arrivals are at the top without re-sorting.
-- Only the business books pets in: creating a booking needs the
-  API key in the `x-api-key` header. Reading the book stays
-  public — it is read at the front desk.
+- The book follows the pet: `booked -> checked_in ->
+  checked_out`, or `booked -> cancelled`. Moves that do not fit
+  (collecting a pet that never arrived, cancelling one already
+  in) are a `409`, and a cancellation frees its kennel places
+  straight away while a checked-in pet keeps its place.
+- Collection settles the stay: extra nights past the booked
+  check-out are charged at the booked rate, unused nights on an
+  early collection come off, and the booked figures stay on the
+  record beside the final ones so the difference is auditable.
+- Only the business books pets in: creating a booking and every
+  lifecycle move need the API key in the `x-api-key` header.
+  Reading the book stays public — it is read at the front desk.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation).
 
@@ -71,15 +80,35 @@ problem. Zero dependencies: Node's built-in `node:http` and
 `node:test` only, ESM throughout, same shape as the HireApi
 case.
 
+## 2026-12-21 — Day 2: check-in / check-out / cancel lifecycle
+
+Commit 2 of 5. `POST /pet-bookings/:id/check-in`,
+`.../check-out` and `.../cancel` (API key, optional
+`{ date }`, default today in Sydney; cancel also takes an
+optional `reason`). The guard lives in `src/lifecycle.js` as
+pure functions: only `booked -> checked_in -> checked_out` and
+`booked -> cancelled` are allowed, anything else is
+`409 INVALID_TRANSITION` naming the current status. Check-in
+cannot be before the booked date or on/after the booked
+check-out, no move can be future-dated, and check-out must be
+at least one night after the actual check-in. Check-out
+settles in `src/pricing.js`: `actualNights`, `extraNights`,
+`unusedNights`, `finalSubtotalCents`, `finalGstCents`,
+`finalTotalCents` and `adjustmentCents` (final minus booked
+total — positive is owing, negative is money back). Capacity
+now counts `booked` and `checked_in` stays, so cancelling or
+collecting frees places by construction. `?status=` accepts
+all four statuses.
+
 ## The five-day plan
 
-1. Day 1 (this commit): create/list/get bookings, nightly
+1. Day 1 (done): create/list/get bookings, nightly
    pricing with GST, per-night capacity, strict validation,
    durable JSON persistence.
-2. Day 2: check-in, check-out and cancel moves — a pet in the
-   building is `checked-in`, collection settles any extra
-   nights past the booked check-out, and cancellations free
-   kennels straight away.
+2. Day 2 (this commit): check-in, check-out and cancel moves —
+   a pet in the building is `checked_in`, collection settles
+   extra or unused nights, and cancellations free kennels
+   straight away.
 3. Day 3: care details on the booking (feeding, medication,
    vet contact) with an update endpoint, so staff are not
    working from sticky notes.
@@ -104,6 +133,8 @@ curl -X POST http://localhost:3004/pet-bookings \
   -d '{"ownerName":"Sarah Nguyen","ownerPhone":"0412 345 678","petName":"Biscuit","petType":"dog","breed":"Cavoodle","checkInDate":"2026-12-24","checkOutDate":"2026-12-27","nightlyRateCents":6500}'
 
 curl "http://localhost:3004/availability?checkInDate=2026-12-24&checkOutDate=2026-12-27"
+curl -X POST http://localhost:3004/pet-bookings/1/check-in -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
+curl -X POST http://localhost:3004/pet-bookings/1/check-out -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
 curl "http://localhost:3004/pet-bookings?status=booked"
 curl http://localhost:3004/pet-bookings/1
 curl http://localhost:3004/health
@@ -115,8 +146,8 @@ is reachable from anywhere but localhost.
 
 ## What I will add next
 
-Day 2: check-in, check-out and cancel moves, with extra nights
-past the booked check-out charged at the booked nightly rate.
+Day 3: care details on the booking (feeding, medication, vet
+contact) with an update endpoint.
 
 ## Honest limits
 

@@ -36,6 +36,14 @@ export class BookingStore {
     return stored;
   }
 
+  update(id, booking) {
+    const index = this.bookings.findIndex((entry) => entry.id === id);
+    if (index === -1) return null;
+    this.bookings[index] = booking;
+    this.save();
+    return booking;
+  }
+
   save() {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
