@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { capacityFor, DEFAULT_CAPACITY_PER_NIGHT } from "./capacity.js";
+import { careSheetFor, careUpdateGuard, validateCareInput } from "./care.js";
 import { cancel, checkIn, checkOut, STATUSES } from "./lifecycle.js";
 import { computeStay } from "./pricing.js";
 import { BookingStore } from "./store.js";
@@ -165,6 +166,7 @@ export function createApp({
             ...value,
             ...pricing,
             status: "booked",
+            care: null,
             createdAt: new Date().toISOString(),
           });
           return sendJson(res, 201, booking);
@@ -173,12 +175,54 @@ export function createApp({
         return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET or POST");
       }
 
+      // The day's care sheet: one checklist per pet in the
+      // building, tasks in time order. Reading stays public like
+      // the rest of the book — it is pinned up where staff work.
+      if (path === "/care-sheet") {
+        if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        const date = url.searchParams.get("date") ?? todayValue();
+        if (parseDate(date) === null) {
+          return sendError(
+            res,
+            400,
+            "INVALID_QUERY",
+            "date must be a real date in YYYY-MM-DD format",
+          );
+        }
+        return sendJson(res, 200, careSheetFor(store.all(), date, todayValue()));
+      }
+
       const bookingMatch = /^\/pet-bookings\/(\d+)$/.exec(path);
       if (bookingMatch) {
         if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
         const booking = store.get(Number(bookingMatch[1]));
         if (!booking) return sendError(res, 404, "NOT_FOUND", "booking not found");
         return sendJson(res, 200, booking);
+      }
+
+      // Replace the whole care profile (feeding, medication,
+      // allergies, notes, vet). Recorded before arrival or
+      // changed mid-stay; a cancelled or collected stay is
+      // history and refuses the edit with 409.
+      const careMatch = /^\/pet-bookings\/(\d+)\/care$/.exec(path);
+      if (careMatch) {
+        if (req.method !== "PUT") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use PUT");
+        if (req.headers["x-api-key"] !== apiKey) {
+          return sendError(res, 401, "UNAUTHORISED", "a valid x-api-key header is required");
+        }
+        const booking = store.get(Number(careMatch[1]));
+        if (!booking) return sendError(res, 404, "NOT_FOUND", "booking not found");
+        const blocked = careUpdateGuard(booking);
+        if (blocked) {
+          return sendError(res, blocked.status, blocked.code, blocked.error,
+            { status: booking.status, action: "care" });
+        }
+        const input = await readJsonBody(req);
+        const { errors, value } = validateCareInput(input);
+        if (errors.length > 0) {
+          return sendError(res, 422, "VALIDATION_FAILED", "care details are not valid", errors);
+        }
+        return sendJson(res, 200, store.update(booking.id, { ...booking, care: value }));
       }
 
       const moveMatch = /^\/pet-bookings\/(\d+)\/(check-in|check-out|cancel)$/.exec(path);

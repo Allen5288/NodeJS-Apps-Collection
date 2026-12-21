@@ -49,9 +49,17 @@ week of the year.
   check-out are charged at the booked rate, unused nights on an
   early collection come off, and the booked figures stay on the
   record beside the final ones so the difference is auditable.
-- Only the business books pets in: creating a booking and every
-  lifecycle move need the API key in the `x-api-key` header.
-  Reading the book stays public — it is read at the front desk.
+- Care without sticky notes: each booking carries a care
+  profile — feeding food/amount/times, medications with dose
+  and times, allergies (with a server-derived `hasAllergies`
+  flag), care notes, vet and emergency contact — and
+  `GET /care-sheet` turns the pets actually in the building
+  into one checklist per pet, tasks in time order, so the
+  8am tablet is not relying on someone remembering.
+- Only the business books pets in: creating a booking, every
+  lifecycle move and care updates need the API key in the
+  `x-api-key` header. Reading the book and the care sheet
+  stays public — both are read at the front desk.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation).
 
@@ -70,6 +78,10 @@ not each other do not stack. `GET /pet-bookings` lists soonest
 check-in first and takes `?status=booked`;
 `GET /pet-bookings/:id` reads one booking;
 `GET /availability?checkInDate=&checkOutDate=` returns capacity,
+curl -X PUT http://localhost:3004/pet-bookings/1/care \
+  -H 'Content-Type: application/json' -H 'x-api-key: change-me' \
+  -d '{"feeding":{"food":"kibble","amount":"1 cup","times":["07:00","17:30"]},"medications":[{"name":"Apoquel","dose":"5mg","times":["08:00","20:00"],"instructions":"with food"}],"allergies":["chicken"],"vetName":"Inner West Vet","vetPhone":"02 9555 0100"}'
+curl "http://localhost:3004/care-sheet?date=2026-12-25"
 peak booked and places free for the window — advice for the
 front desk, not a reservation; POST checks again.
 `GET /health` is the liveness check. Validation
@@ -100,18 +112,54 @@ now counts `booked` and `checked_in` stays, so cancelling or
 collecting frees places by construction. `?status=` accepts
 all four statuses.
 
+## 2026-12-22 — Day 3: care details and the daily care sheet
+
+Commit 3 of 5. `PUT /pet-bookings/:id/care` (API key) replaces
+the whole care profile on the booking: `feeding`
+(`{ food, amount, times }`), `medications`
+(`[{ name, dose, times, instructions }]`), `allergies`,
+`careNotes`, `vetName`/`vetPhone` and an emergency contact.
+Replace, not merge — an omitted section means none, so a
+finished medication is cleared by sending the profile without
+it, and `{}` clears everything. New bookings start with
+`care: null`. Validation (`src/care.js`, pure functions) is
+strict and collects every problem: unknown fields at any
+level, feeding without food, a medication without name or
+dose, and any schedule time that is not strict 24-hour
+`HH:MM` (`7am`, `7:00` and `24:00` are refused, not guessed)
+are all a 422. Times come back sorted and de-duplicated,
+allergies de-duplicated case-insensitively, and `hasAllergies`
+is derived on the server so the flag cannot disagree with the
+list. Care can be recorded while `booked` and changed while
+`checked_in`; a `cancelled` or `checked_out` stay is history
+and refuses the edit with `409 INVALID_TRANSITION`.
+
+`GET /care-sheet?date=YYYY-MM-DD` (default today in Sydney)
+generates the day's checklist: only pets `checked_in` and in
+the building that date appear — a pet still in past its booked
+collection date stays on today's sheet flagged `overdue`,
+while a future date past check-out expects it home. Each pet
+gets feeding and medication tasks in time order (feeding
+before medication at the same minute, so tablets hidden in
+food go with the meal) plus an untimed fresh-water/kennel
+check, its allergies and care notes, and a
+`careDetailsMissing` flag when nobody recorded a profile. The
+summary counts pets in, feeding and medication tasks, pets
+with allergies and pets missing care details.
+
 ## The five-day plan
 
 1. Day 1 (done): create/list/get bookings, nightly
    pricing with GST, per-night capacity, strict validation,
    durable JSON persistence.
-2. Day 2 (this commit): check-in, check-out and cancel moves —
+2. Day 2 (done): check-in, check-out and cancel moves —
    a pet in the building is `checked_in`, collection settles
    extra or unused nights, and cancellations free kennels
    straight away.
-3. Day 3: care details on the booking (feeding, medication,
-   vet contact) with an update endpoint, so staff are not
-   working from sticky notes.
+3. Day 3 (this commit): care details on the booking (feeding,
+   medication, allergies, vet contact) with an update endpoint
+   and a daily care sheet, so staff are not working from
+   sticky notes.
 4. Day 4: list filters (owner, pet, in-on date) and a front
    desk summary — pets in tonight, arrivals and collections
    today, places free this week.
@@ -146,8 +194,9 @@ is reachable from anywhere but localhost.
 
 ## What I will add next
 
-Day 3: care details on the booking (feeding, medication, vet
-contact) with an update endpoint.
+Day 4: list filters (owner, pet, in-on date) and a front desk
+summary — pets in tonight, arrivals and collections today,
+places free this week.
 
 ## Honest limits
 
@@ -155,8 +204,12 @@ contact) with an update endpoint.
   size or species: a cat and a Great Dane each take one place
   until separate runs earn their place in the model.
 - One pet per booking: two dogs from one household are two
-  bookings until multi-pet stays are modelled on day 3's care
-  details work.
+  bookings, each with its own care profile, until multi-pet
+  stays earn their place in the model.
+- The care sheet is generated on read, not a tick-off record:
+  it says what is due that day, not who did it or when. A
+  signed-off task log is a bigger model than one front desk
+  needs yet.
 - No payments: the API prices the stay; money moves by the
   business's usual means.
 - No owner accounts, email or SMS: the business confirms the

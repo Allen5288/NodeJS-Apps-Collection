@@ -73,7 +73,8 @@ test("Mounted 07 BookingApi supports slots + booking flow with CORS headers", as
     const { services } = await svcRes.json();
     assert.ok(services.length >= 3);
 
-    const date = "2026-12-20";
+    // A week ahead, so the booking is never in the past as the calendar moves.
+    const date = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const slotsBefore = await (await fetch(`${ctx.baseUrl}/booking/slots?service=haircut&date=${date}`)).json();
     assert.ok(slotsBefore.slots.includes("09:00"));
 
@@ -148,7 +149,7 @@ test("Mounted 09 TaskApi lists seeded tasks and validates new task", async () =>
     const keylessRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "No key job", dueDate: "2026-12-22", priority: "high" }),
+      body: JSON.stringify({ title: "No key job", dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10), priority: "high" }),
     });
     assert.equal(keylessRes.status, 401);
 
@@ -162,7 +163,7 @@ test("Mounted 09 TaskApi lists seeded tasks and validates new task", async () =>
     const goodRes = await fetch(`${ctx.baseUrl}/tasks/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
-      body: JSON.stringify({ title: "Test switchboard job", dueDate: "2026-12-22", priority: "high" }),
+      body: JSON.stringify({ title: "Test switchboard job", dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10), priority: "high" }),
     });
     assert.equal(goodRes.status, 201);
   } finally {
