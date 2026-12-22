@@ -56,6 +56,12 @@ week of the year.
   `GET /care-sheet` turns the pets actually in the building
   into one checklist per pet, tasks in time order, so the
   8am tablet is not relying on someone remembering.
+- The book answers front-desk questions: the list filters by
+  status, owner or pet name (substring, case-insensitive), pet
+  type and the night stayed (`?inOn=`), and `GET /summary`
+  gives the morning picture — arrivals and collections today,
+  overdue pets either way, tonight's occupancy and places
+  free for the next 7 nights with the tightest night named.
 - Only the business books pets in: creating a booking, every
   lifecycle move and care updates need the API key in the
   `x-api-key` header. Reading the book and the care sheet
@@ -78,10 +84,6 @@ not each other do not stack. `GET /pet-bookings` lists soonest
 check-in first and takes `?status=booked`;
 `GET /pet-bookings/:id` reads one booking;
 `GET /availability?checkInDate=&checkOutDate=` returns capacity,
-curl -X PUT http://localhost:3004/pet-bookings/1/care \
-  -H 'Content-Type: application/json' -H 'x-api-key: change-me' \
-  -d '{"feeding":{"food":"kibble","amount":"1 cup","times":["07:00","17:30"]},"medications":[{"name":"Apoquel","dose":"5mg","times":["08:00","20:00"],"instructions":"with food"}],"allergies":["chicken"],"vetName":"Inner West Vet","vetPhone":"02 9555 0100"}'
-curl "http://localhost:3004/care-sheet?date=2026-12-25"
 peak booked and places free for the window — advice for the
 front desk, not a reservation; POST checks again.
 `GET /health` is the liveness check. Validation
@@ -147,6 +149,33 @@ check, its allergies and care notes, and a
 summary counts pets in, feeding and medication tasks, pets
 with allergies and pets missing care details.
 
+## 2026-12-23 — Day 4: list filters and front desk summary
+
+Commit 4 of 5. `GET /pet-bookings` now filters by `status`,
+`owner` and `pet` (case-insensitive substrings — the desk
+remembers "Nguyen" or "Bisc", not the exact spelling on the
+form), `petType`, and `inOn=YYYY-MM-DD`, the night stayed:
+the check-in night counts, the collection day does not, a
+cancelled stay never matches, and a checked-out stay still
+matches its past nights so history stays findable. Unknown
+query parameters are a `400` naming every problem, not
+silently ignored — a typo'd `?onwer=` returning the whole
+book would look like the filter worked.
+
+`GET /summary?date=YYYY-MM-DD` (default today in Sydney) is
+the morning front-desk picture: arrivals due that date,
+overdue arrivals still `booked` past their check-in date (a
+no-show nobody has chased), collections due, overdue
+collections still in the building past their booked
+collection date, pets in the building, tonight's kennel
+occupancy and places free, the same occupancy for the next
+7 nights with the tightest night and its places free named,
+and counts by status. Occupancy counts `booked` and
+`checked_in` stays — the same count capacity uses — so the
+summary and `GET /availability` cannot disagree. Both reads
+stay public, like the rest of the book; the logic is pure
+functions in `src/frontdesk.js`.
+
 ## The five-day plan
 
 1. Day 1 (done): create/list/get bookings, nightly
@@ -156,13 +185,13 @@ with allergies and pets missing care details.
    a pet in the building is `checked_in`, collection settles
    extra or unused nights, and cancellations free kennels
    straight away.
-3. Day 3 (this commit): care details on the booking (feeding,
+3. Day 3 (done): care details on the booking (feeding,
    medication, allergies, vet contact) with an update endpoint
    and a daily care sheet, so staff are not working from
    sticky notes.
-4. Day 4: list filters (owner, pet, in-on date) and a front
-   desk summary — pets in tonight, arrivals and collections
-   today, places free this week.
+4. Day 4 (this commit): list filters (owner, pet, in-on date)
+   and a front desk summary — pets in tonight, arrivals and
+   collections today, places free this week.
 5. Day 5: CSV export for the accountant, write rate limiting,
    and mounting in the showcase gateway. Case finished.
 
@@ -184,6 +213,12 @@ curl "http://localhost:3004/availability?checkInDate=2026-12-24&checkOutDate=202
 curl -X POST http://localhost:3004/pet-bookings/1/check-in -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
 curl -X POST http://localhost:3004/pet-bookings/1/check-out -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
 curl "http://localhost:3004/pet-bookings?status=booked"
+curl "http://localhost:3004/pet-bookings?owner=nguyen&inOn=2026-12-25"
+curl "http://localhost:3004/summary?date=2026-12-24"
+curl -X PUT http://localhost:3004/pet-bookings/1/care \
+  -H 'Content-Type: application/json' -H 'x-api-key: change-me' \
+  -d '{"feeding":{"food":"kibble","amount":"1 cup","times":["07:00","17:30"]},"medications":[{"name":"Apoquel","dose":"5mg","times":["08:00","20:00"],"instructions":"with food"}],"allergies":["chicken"],"vetName":"Inner West Vet","vetPhone":"02 9555 0100"}'
+curl "http://localhost:3004/care-sheet?date=2026-12-25"
 curl http://localhost:3004/pet-bookings/1
 curl http://localhost:3004/health
 ```
@@ -194,9 +229,8 @@ is reachable from anywhere but localhost.
 
 ## What I will add next
 
-Day 4: list filters (owner, pet, in-on date) and a front desk
-summary — pets in tonight, arrivals and collections today,
-places free this week.
+Day 5: CSV export for the accountant, write rate limiting,
+and mounting in the showcase gateway. Case finished.
 
 ## Honest limits
 

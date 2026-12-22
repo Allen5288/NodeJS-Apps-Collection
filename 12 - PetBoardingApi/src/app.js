@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { capacityFor, DEFAULT_CAPACITY_PER_NIGHT } from "./capacity.js";
 import { careSheetFor, careUpdateGuard, validateCareInput } from "./care.js";
-import { cancel, checkIn, checkOut, STATUSES } from "./lifecycle.js";
+import { filterBookings, frontDeskSummary, parseListFilters } from "./frontdesk.js";
+import { cancel, checkIn, checkOut } from "./lifecycle.js";
 import { computeStay } from "./pricing.js";
 import { BookingStore } from "./store.js";
 import {
@@ -120,19 +121,12 @@ export function createApp({
 
       if (path === "/pet-bookings") {
         if (req.method === "GET") {
-          const status = url.searchParams.get("status");
-          if (status !== null && !STATUSES.includes(status)) {
-            return sendError(
-              res,
-              400,
-              "INVALID_QUERY",
-              `status must be one of: ${STATUSES.join(", ")}`,
-            );
+          const { errors, value } = parseListFilters(url.searchParams);
+          if (errors.length > 0) {
+            return sendError(res, 400, "INVALID_QUERY",
+              "list filters are not valid", errors);
           }
-          const bookings = store
-            .all()
-            .filter((booking) => status === null || booking.status === status)
-            .sort(byCheckIn);
+          const bookings = filterBookings(store.all(), value).sort(byCheckIn);
           return sendJson(res, 200, { bookings });
         }
 
@@ -190,6 +184,24 @@ export function createApp({
           );
         }
         return sendJson(res, 200, careSheetFor(store.all(), date, todayValue()));
+      }
+
+      // The morning front-desk summary: arrivals, collections,
+      // overdue pets either way, tonight's occupancy and the
+      // next 7 nights. Public read, like the rest of the book.
+      if (path === "/summary") {
+        if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        const date = url.searchParams.get("date") ?? todayValue();
+        if (parseDate(date) === null) {
+          return sendError(
+            res,
+            400,
+            "INVALID_QUERY",
+            "date must be a real date in YYYY-MM-DD format",
+          );
+        }
+        return sendJson(res, 200,
+          frontDeskSummary(store.all(), date, capacityPerNight));
       }
 
       const bookingMatch = /^\/pet-bookings\/(\d+)$/.exec(path);

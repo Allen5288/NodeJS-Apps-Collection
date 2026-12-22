@@ -61,7 +61,7 @@ Equipment hire bookings for a Sydney tool hire shop: hire dates counting pickup 
 
 ### 12. [PetBoardingApi](./12%20-%20PetBoardingApi/README.md)
 
-Pet boarding bookings for a Sydney pet-boarding business: pet and owner details, stays priced per night stayed (collection day not charged) with GST in integer cents, a fixed number of kennel places per night so the book cannot overfill, `GET /availability` before promising a place, a guarded check-in/check-out/cancel lifecycle where collection settles extra or unused nights at the booked rate and cancellations free places straight away, a care profile per booking (feeding and medication schedules, allergies, vet contact) with a daily care sheet checklist for the pets in the building, `x-api-key` auth on writes, and durable JSON persistence. Day 3 of 5.
+Pet boarding bookings for a Sydney pet-boarding business: pet and owner details, stays priced per night stayed (collection day not charged) with GST in integer cents, a fixed number of kennel places per night so the book cannot overfill, `GET /availability` before promising a place, a guarded check-in/check-out/cancel lifecycle where collection settles extra or unused nights at the booked rate and cancellations free places straight away, a care profile per booking (feeding and medication schedules, allergies, vet contact) with a daily care sheet checklist for the pets in the building, list filters (status, owner/pet substring, pet type, night stayed) and a `GET /summary` front-desk picture (arrivals, collections, overdue pets, tonight's occupancy, places free for 7 nights), `x-api-key` auth on writes, and durable JSON persistence. Day 4 of 5.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
