@@ -340,3 +340,59 @@ test("mounted HireApi: seeded hires, summary, CSV export, demo-key write", async
     await ctx.close();
   }
 });
+
+test("mounted PetBoardingApi: seeded stays, summary, CSV export, demo-key write", async () => {
+  const ctx = await startTestServer();
+  try {
+    const health = await (await fetch(`${ctx.baseUrl}/health`)).json();
+    assert.ok(health.mounted.includes("/pet-boarding/*"));
+
+    const list = await (await fetch(`${ctx.baseUrl}/pet-boarding/pet-bookings`)).json();
+    assert.ok(Array.isArray(list.bookings) && list.bookings.length >= 3);
+    assert.ok(list.bookings.some((b) => b.petName === "Biscuit"));
+
+    const summary = await fetch(`${ctx.baseUrl}/pet-boarding/summary`);
+    assert.equal(summary.status, 200);
+    assert.equal((await summary.json()).capacityPerNight, 20);
+
+    const csv = await fetch(`${ctx.baseUrl}/pet-boarding/export.csv`);
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(await csv.text(), /Biscuit/);
+
+    // Dates a week ahead, computed at run time: a hardcoded
+    // future check-in becomes a past one and the create
+    // starts failing with 422 as the calendar moves.
+    const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    const body = {
+      ownerName: "Taylor Smith",
+      ownerEmail: "taylor@example.com",
+      petName: "Pepper",
+      petType: "dog",
+      checkInDate: inDays(7),
+      checkOutDate: inDays(9),
+      nightlyRateCents: 6000,
+    };
+    const keyless = await fetch(`${ctx.baseUrl}/pet-boarding/pet-bookings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(keyless.status, 401);
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const created = await fetch(`${ctx.baseUrl}/pet-boarding/pet-bookings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": meta.demoApiKey },
+      body: JSON.stringify(body),
+    });
+    assert.equal(created.status, 201);
+    const booking = await created.json();
+    assert.equal(booking.status, "booked");
+    assert.equal(booking.nights, 2);
+    // 2 nights x 6000c = 12000c, GST 1200c.
+    assert.equal(booking.totalCents, 13200);
+  } finally {
+    await ctx.close();
+  }
+});

@@ -1,10 +1,12 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { capacityFor, DEFAULT_CAPACITY_PER_NIGHT } from "./capacity.js";
+import { bookingsToCsv } from "./csv.js";
 import { careSheetFor, careUpdateGuard, validateCareInput } from "./care.js";
 import { filterBookings, frontDeskSummary, parseListFilters } from "./frontdesk.js";
 import { cancel, checkIn, checkOut } from "./lifecycle.js";
 import { computeStay } from "./pricing.js";
+import { FixedWindowRateLimiter, rateLimiterFromEnv } from "./rateLimit.js";
 import { BookingStore } from "./store.js";
 import {
   MAX_NIGHTS,
@@ -33,10 +35,25 @@ function sendJson(res, status, body) {
   res.end(payload);
 }
 
-function sendError(res, status, code, message, details) {
+function sendError(res, status, code, message, details, headers = {}) {
   const body = { code, message, correlationId: randomUUID() };
   if (details) body.details = details;
-  sendJson(res, status, body);
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload),
+    ...headers,
+  });
+  res.end(payload);
+}
+
+function sendCsv(res, csv) {
+  res.writeHead(200, {
+    "Content-Type": "text/csv; charset=utf-8",
+    "Content-Disposition": 'attachment; filename="pet-bookings.csv"',
+    "Content-Length": Buffer.byteLength(csv),
+  });
+  res.end(csv);
 }
 
 function readJsonBody(req) {
@@ -76,8 +93,50 @@ export function createApp({
   apiKey = process.env.PET_BOARDING_API_KEY || "dev-key-change-me",
   capacityPerNight = DEFAULT_CAPACITY_PER_NIGHT,
   today = todayInSydney,
+  rateLimit,
+  now = Date.now,
 } = {}) {
   const todayValue = () => (typeof today === "function" ? today() : today);
+  // Write rate limiting is injectable the same way the key
+  // is: tests pass a small { max, windowMs } (or a ready
+  // limiter) and a `now` clock, pass `false` to disable it,
+  // and production leaves it unset so the environment
+  // decides (src/rateLimit.js). The earlier suites make far
+  // fewer than the default 60 writes a minute, so they run
+  // unchanged.
+  const rateLimiter =
+    rateLimit === false
+      ? null
+      : rateLimit instanceof FixedWindowRateLimiter
+        ? rateLimit
+        : rateLimit
+          ? new FixedWindowRateLimiter(rateLimit)
+          : rateLimiterFromEnv();
+
+  // Writes are rate-limited per client IP, checked before
+  // auth: a write with a wrong key still costs a key check
+  // (and, if it got through, a disk fsync), and limiting
+  // only authorised writes would leave key guessing
+  // unlimited. Every write attempt counts. Over the limit
+  // is a 429 in the usual error shape, with Retry-After
+  // (whole seconds until the window resets). The client
+  // address is the socket address only — X-Forwarded-For
+  // is not trusted, because any client can send it (see
+  // src/rateLimit.js). Reads never call this.
+  function checkWriteRateLimit(req, res) {
+    if (!rateLimiter) return true;
+    const result = rateLimiter.check(req.socket.remoteAddress || "unknown", now());
+    if (result.allowed) return true;
+    sendError(
+      res,
+      429,
+      "RATE_LIMITED",
+      `too many write requests — retry in ${result.retryAfterSeconds} second(s)`,
+      undefined,
+      { "Retry-After": String(result.retryAfterSeconds) },
+    );
+    return false;
+  }
 
   return createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -131,6 +190,7 @@ export function createApp({
         }
 
         if (req.method === "POST") {
+          if (!checkWriteRateLimit(req, res)) return;
           if (req.headers["x-api-key"] !== apiKey) {
             return sendError(res, 401, "UNAUTHORISED", "a valid x-api-key header is required");
           }
@@ -204,6 +264,22 @@ export function createApp({
           frontDeskSummary(store.all(), date, capacityPerNight));
       }
 
+      // The boarding book as a CSV file for the accountant:
+      // the same filters, the same 400s and the same order
+      // as the list, amounts in integer cents as stored, so
+      // the file can never disagree with the book the front
+      // desk saw. A public read like the list it exports.
+      if (path === "/export.csv") {
+        if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        const { errors, value } = parseListFilters(url.searchParams);
+        if (errors.length > 0) {
+          return sendError(res, 400, "INVALID_QUERY",
+            "list filters are not valid", errors);
+        }
+        const bookings = filterBookings(store.all(), value).sort(byCheckIn);
+        return sendCsv(res, bookingsToCsv(bookings));
+      }
+
       const bookingMatch = /^\/pet-bookings\/(\d+)$/.exec(path);
       if (bookingMatch) {
         if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
@@ -219,6 +295,7 @@ export function createApp({
       const careMatch = /^\/pet-bookings\/(\d+)\/care$/.exec(path);
       if (careMatch) {
         if (req.method !== "PUT") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use PUT");
+        if (!checkWriteRateLimit(req, res)) return;
         if (req.headers["x-api-key"] !== apiKey) {
           return sendError(res, 401, "UNAUTHORISED", "a valid x-api-key header is required");
         }
@@ -240,6 +317,7 @@ export function createApp({
       const moveMatch = /^\/pet-bookings\/(\d+)\/(check-in|check-out|cancel)$/.exec(path);
       if (moveMatch) {
         if (req.method !== "POST") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use POST");
+        if (!checkWriteRateLimit(req, res)) return;
         if (req.headers["x-api-key"] !== apiKey) {
           return sendError(res, 401, "UNAUTHORISED", "a valid x-api-key header is required");
         }

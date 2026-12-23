@@ -14,6 +14,8 @@ COPY ["10 - QuoteApi/src/", "./10 - QuoteApi/src/"]
 COPY ["10 - QuoteApi/package.json", "./10 - QuoteApi/package.json"]
 COPY ["11 - HireApi/src/", "./11 - HireApi/src/"]
 COPY ["11 - HireApi/package.json", "./11 - HireApi/package.json"]
+COPY ["12 - PetBoardingApi/src/", "./12 - PetBoardingApi/src/"]
+COPY ["12 - PetBoardingApi/package.json", "./12 - PetBoardingApi/package.json"]
 
 RUN mkdir -p /tmp/nodejs-showcase-data && chown -R node:node /app /tmp/nodejs-showcase-data
 USER node

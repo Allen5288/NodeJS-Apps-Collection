@@ -13,6 +13,11 @@ import { createServer as createQuoteServer } from "../10 - QuoteApi/src/server.j
 import { Store as QuoteStore } from "../10 - QuoteApi/src/store.js";
 import { createServer as createHireServer } from "../11 - HireApi/src/server.js";
 import { Store as HireStore } from "../11 - HireApi/src/store.js";
+// PetBoardingApi keeps its HTTP layer in app.js (server.js
+// is the standalone entrypoint that listens), so the
+// gateway mounts createApp directly.
+import { createApp as createPetBoardingServer } from "../12 - PetBoardingApi/src/app.js";
+import { BookingStore as PetBoardingStore } from "../12 - PetBoardingApi/src/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_KEY = process.env.SHOWCASE_API_KEY || "showcase-demo-key";
@@ -128,6 +133,7 @@ function seedSubStores(dataRoot) {
   const tasksFile = path.join(dataRoot, "tasks.json");
   const quotesFile = path.join(dataRoot, "quotes.json");
   const hireFile = path.join(dataRoot, "hire-bookings.json");
+  const petBoardingFile = path.join(dataRoot, "pet-bookings.json");
 
   fs.mkdirSync(bookingDir, { recursive: true });
   const bookingsPath = path.join(bookingDir, "bookings.json");
@@ -229,7 +235,65 @@ function seedSubStores(dataRoot) {
     });
   }
 
-  return { bookingDir, inventoryStore, taskStore, quoteStore, hireStore };
+  const petBoardingStore = new PetBoardingStore(petBoardingFile);
+  if (petBoardingStore.bookings.length === 0) {
+    // Seed dates are computed relative to now, never
+    // hardcoded: a fixed future check-in becomes a past
+    // one as the calendar moves. At least a day ahead, so
+    // the stay is never in the past in Sydney time either.
+    const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    const seedStay = (fields) => {
+      const nights = fields.nights;
+      const staySubtotalCents = fields.nightlyRateCents * nights;
+      const gstCents = Math.round(staySubtotalCents * 0.1);
+      petBoardingStore.insert({
+        ownerPhone: null,
+        ownerEmail: null,
+        breed: null,
+        ...fields,
+        staySubtotalCents,
+        gstCents,
+        totalCents: staySubtotalCents + gstCents,
+        status: "booked",
+        care: null,
+        createdAt: new Date().toISOString(),
+      });
+    };
+    seedStay({
+      ownerName: "Sarah Nguyen",
+      ownerEmail: "sarah@example.com",
+      petName: "Biscuit",
+      petType: "dog",
+      breed: "Cavoodle",
+      checkInDate: inDays(1),
+      checkOutDate: inDays(4),
+      nightlyRateCents: 6500,
+      nights: 3,
+    });
+    seedStay({
+      ownerName: "James Patel",
+      ownerPhone: "0412 345 678",
+      petName: "Miso",
+      petType: "cat",
+      checkInDate: inDays(2),
+      checkOutDate: inDays(4),
+      nightlyRateCents: 4500,
+      nights: 2,
+    });
+    seedStay({
+      ownerName: "Emma Brown",
+      ownerEmail: "emma@example.com",
+      petName: "Coco",
+      petType: "dog",
+      breed: "Border Collie",
+      checkInDate: inDays(5),
+      checkOutDate: inDays(9),
+      nightlyRateCents: 6500,
+      nights: 4,
+    });
+  }
+
+  return { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore };
 }
 
 export function createShowcaseServer(options = {}) {
@@ -243,12 +307,13 @@ export function createShowcaseServer(options = {}) {
     process.env.BOOKING_API_KEY = DEMO_KEY;
   }
 
-  const { bookingDir, inventoryStore, taskStore, quoteStore, hireStore } = seedSubStores(dataRoot);
+  const { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore } = seedSubStores(dataRoot);
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
   const taskServer = createTaskServer(taskStore, { apiKey: DEMO_KEY });
   const quoteServer = createQuoteServer(quoteStore, { apiKey: DEMO_KEY });
   const hireServer = createHireServer(hireStore, { apiKey: DEMO_KEY });
+  const petBoardingServer = createPetBoardingServer({ store: petBoardingStore, apiKey: DEMO_KEY });
 
   let bookingCreates = 0;
 
@@ -345,7 +410,7 @@ export function createShowcaseServer(options = {}) {
         service: "nodejs-apps-showcase",
         region: process.env.K_SERVICE ? "us-central1" : "local",
         revision: process.env.K_REVISION || "dev",
-        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/hire/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
+        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/hire/*", "/pet-boarding/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
       });
     }
 
@@ -382,7 +447,7 @@ export function createShowcaseServer(options = {}) {
       });
     }
 
-    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi, 11 - HireApi
+    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi, 11 - HireApi, 12 - PetBoardingApi
     if (p === "/booking" || p.startsWith("/booking/")) {
       const subPath = p.slice("/booking".length) || "/";
       if (req.method === "POST" && subPath === "/bookings") {
@@ -468,6 +533,18 @@ export function createShowcaseServer(options = {}) {
         });
       }
       return forwardToSubServer(hireServer, "/hire", req, res, url);
+    }
+
+    if (p === "/pet-boarding" || p.startsWith("/pet-boarding/")) {
+      const subPath = p.slice("/pet-boarding".length) || "/";
+      if (req.method === "POST" && subPath === "/pet-bookings" && petBoardingStore.bookings.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Pet boarding sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
+      return forwardToSubServer(petBoardingServer, "/pet-boarding", req, res, url);
     }
 
     // 00 - Safe Error Handling Showcase

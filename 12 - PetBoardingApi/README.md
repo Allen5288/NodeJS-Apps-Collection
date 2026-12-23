@@ -62,6 +62,21 @@ week of the year.
   gives the morning picture — arrivals and collections today,
   overdue pets either way, tonight's occupancy and places
   free for the next 7 nights with the tightest night named.
+- The book as a file: `GET /export.csv` gives the accountant
+  the same filtered list the front desk saw — same filters,
+  same order, amounts in integer cents as stored — with
+  proper CSV escaping, so "Patel, J." cannot shift a column
+  and a name starting with `=` cannot become a spreadsheet
+  formula. Settlement columns stay blank until a pet is
+  collected; blank is not zero.
+- Writes cannot be hammered: creating a booking, care
+  updates and lifecycle moves are rate-limited per client IP
+  (60 a minute by default, checked before the API key so key
+  guessing counts too), over the limit is a `429` with
+  `Retry-After`. Reads stay unlimited.
+- Mounted in the showcase gateway at `/pet-boarding/*`
+  alongside the Booking, Inventory, Task, Quote and Hire
+  APIs, seeded with three stays dated relative to startup.
 - Only the business books pets in: creating a booking, every
   lifecycle move and care updates need the API key in the
   `x-api-key` header. Reading the book and the care sheet
@@ -176,6 +191,47 @@ summary and `GET /availability` cannot disagree. Both reads
 stay public, like the rest of the book; the logic is pure
 functions in `src/frontdesk.js`.
 
+## 2026-12-24 — Day 5: CSV export, write rate limiting, gateway mount
+
+Commit 5 of 5 — case finished. `GET /export.csv` exports
+the boarding book for the accountant, reusing the day 4
+list filters, validation and soonest-check-in order, so the
+file can never disagree with the list the front desk saw; a
+typo'd filter is the same `400`, not a silently unfiltered
+file. Formatting is pure functions in `src/csv.js`: RFC 4180
+quoting (commas, quotes and line breaks in free-text names
+cannot shift a column), CRLF rows, amounts in integer cents
+exactly as stored, and a leading `=`, `+`, `-` or `@` in a
+text field apostrophe-prefixed so a spreadsheet cannot
+evaluate it as a formula. Numbers are exempt from that
+prefix — `adjustmentCents` is legitimately negative on an
+early collection and must stay a number a sum can read.
+Actual-stay and settlement columns are blank until the pet
+is checked in or collected, and the nested care profile is
+left out: the care sheet is the file for staff data.
+
+Writes are now rate-limited per client IP in
+`src/rateLimit.js` (fixed window, 60 writes a minute by
+default, `PET_BOARDING_RATE_LIMIT_MAX` /
+`PET_BOARDING_RATE_LIMIT_WINDOW_MS` to tune, `0` disables
+for local dev): create, care update and the three lifecycle
+moves all count, checked before the API key so key guessing
+spends budget too, and over the limit is `429 RATE_LIMITED`
+with `Retry-After` in the usual error shape. Reads —
+including the export — stay unlimited. The socket address
+is the bucket key; `X-Forwarded-For` is not trusted,
+because any client can send it and mint a fresh bucket per
+request.
+
+The API is mounted in the showcase gateway
+(`showcase-backend/`) at `/pet-boarding/*` with the demo
+key on writes, a 50-record sandbox cap on creates, three
+seeded stays dated relative to startup (never hardcoded —
+a fixed future check-in becomes a past one), and the
+gateway `Dockerfile` copies the case in. The gateway
+imports `createApp` from `src/app.js` directly, since
+`src/server.js` is the standalone entrypoint that listens.
+
 ## The five-day plan
 
 1. Day 1 (done): create/list/get bookings, nightly
@@ -189,11 +245,12 @@ functions in `src/frontdesk.js`.
    medication, allergies, vet contact) with an update endpoint
    and a daily care sheet, so staff are not working from
    sticky notes.
-4. Day 4 (this commit): list filters (owner, pet, in-on date)
+4. Day 4 (done): list filters (owner, pet, in-on date)
    and a front desk summary — pets in tonight, arrivals and
    collections today, places free this week.
-5. Day 5: CSV export for the accountant, write rate limiting,
-   and mounting in the showcase gateway. Case finished.
+5. Day 5 (done): CSV export for the accountant, write rate
+   limiting, and mounting in the showcase gateway. Case
+   finished.
 
 ## Run it
 
@@ -203,34 +260,40 @@ npm test
 PET_BOARDING_API_KEY=change-me npm start
 ```
 
+Dates in the examples are computed relative to today —
+check-in cannot be in the past, so a hardcoded date would
+stop working as the calendar moves:
+
 ```bash
+IN=$(node -e "console.log(new Date(Date.now()+7*86400000).toISOString().slice(0,10))")
+OUT=$(node -e "console.log(new Date(Date.now()+10*86400000).toISOString().slice(0,10))")
+
 curl -X POST http://localhost:3004/pet-bookings \
   -H 'Content-Type: application/json' \
   -H 'x-api-key: change-me' \
-  -d '{"ownerName":"Sarah Nguyen","ownerPhone":"0412 345 678","petName":"Biscuit","petType":"dog","breed":"Cavoodle","checkInDate":"2026-12-24","checkOutDate":"2026-12-27","nightlyRateCents":6500}'
+  -d "{\"ownerName\":\"Sarah Nguyen\",\"ownerPhone\":\"0412 345 678\",\"petName\":\"Biscuit\",\"petType\":\"dog\",\"breed\":\"Cavoodle\",\"checkInDate\":\"$IN\",\"checkOutDate\":\"$OUT\",\"nightlyRateCents\":6500}"
 
-curl "http://localhost:3004/availability?checkInDate=2026-12-24&checkOutDate=2026-12-27"
-curl -X POST http://localhost:3004/pet-bookings/1/check-in -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
-curl -X POST http://localhost:3004/pet-bookings/1/check-out -H 'x-api-key: <redacted> -H 'Content-Type: application/json' -d '{}'
+curl "http://localhost:3004/availability?checkInDate=$IN&checkOutDate=$OUT"
 curl "http://localhost:3004/pet-bookings?status=booked"
-curl "http://localhost:3004/pet-bookings?owner=nguyen&inOn=2026-12-25"
-curl "http://localhost:3004/summary?date=2026-12-24"
+curl "http://localhost:3004/pet-bookings?owner=nguyen&inOn=$IN"
+curl "http://localhost:3004/summary?date=$IN"
 curl -X PUT http://localhost:3004/pet-bookings/1/care \
   -H 'Content-Type: application/json' -H 'x-api-key: change-me' \
   -d '{"feeding":{"food":"kibble","amount":"1 cup","times":["07:00","17:30"]},"medications":[{"name":"Apoquel","dose":"5mg","times":["08:00","20:00"],"instructions":"with food"}],"allergies":["chicken"],"vetName":"Inner West Vet","vetPhone":"02 9555 0100"}'
-curl "http://localhost:3004/care-sheet?date=2026-12-25"
+# On the check-in day itself (a pet cannot check in early):
+# curl -X POST http://localhost:3004/pet-bookings/1/check-in -H 'x-api-key: change-me' -H 'Content-Type: application/json' -d '{}'
+# curl "http://localhost:3004/care-sheet?date=$IN"
+# curl -X POST http://localhost:3004/pet-bookings/1/check-out -H 'x-api-key: change-me' -H 'Content-Type: application/json' -d '{}'
+curl "http://localhost:3004/export.csv?status=booked" -o pet-bookings.csv
 curl http://localhost:3004/pet-bookings/1
 curl http://localhost:3004/health
 ```
 
 Without `PET_BOARDING_API_KEY` the server uses the documented
 dev default `dev-key-change-me` — set a real key before the API
-is reachable from anywhere but localhost.
-
-## What I will add next
-
-Day 5: CSV export for the accountant, write rate limiting,
-and mounting in the showcase gateway. Case finished.
+is reachable from anywhere but localhost. Write rate limiting
+defaults to 60 writes a minute per IP;
+`PET_BOARDING_RATE_LIMIT_MAX=0` disables it for local dev.
 
 ## Honest limits
 
@@ -248,6 +311,14 @@ and mounting in the showcase gateway. Case finished.
   business's usual means.
 - No owner accounts, email or SMS: the business confirms the
   booking with the owner itself.
+- The CSV export is a public read like the list, so it
+  carries owner phone/email the same way the list does; a
+  real deployment reachable beyond the front desk should put
+  reads behind auth too. It also leaves the care profile
+  out — the care sheet is the staff view.
+- The rate limiter is in-memory and per-process: a restart
+  resets the windows, and clients behind one NAT share a
+  bucket. It is abuse damping, not a quota.
 - Single file, single process: `data/pet-bookings.json` suits
   one front desk, not concurrent writers.
 - The dev API key is a placeholder, not a secret.
