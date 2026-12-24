@@ -63,6 +63,10 @@ Equipment hire bookings for a Sydney tool hire shop: hire dates counting pickup 
 
 Pet boarding bookings for a Sydney pet-boarding business: pet and owner details, stays priced per night stayed (collection day not charged) with GST in integer cents, a fixed number of kennel places per night so the book cannot overfill, `GET /availability` before promising a place, a guarded check-in/check-out/cancel lifecycle where collection settles extra or unused nights at the booked rate and cancellations free places straight away, a care profile per booking (feeding and medication schedules, allergies, vet contact) with a daily care sheet checklist for the pets in the building, list filters (status, owner/pet substring, pet type, night stayed), a `GET /summary` front-desk picture (arrivals, collections, overdue pets, tonight's occupancy, places free for 7 nights), `GET /export.csv` for the accountant, per-IP write rate limiting, `x-api-key` auth on writes, and durable JSON persistence. Mounted in the showcase gateway at `/pet-boarding/*`.
 
+### 13. [FoodTruckApi](./13%20-%20FoodTruckApi/README.md)
+
+Menu and order queue for a Sydney food truck: GST-inclusive menu prices in integer cents, orders priced on the server from item and quantity only, a prep-time estimate from queue depth so the wait quoted at placement reflects the lunch rush, duplicate items merged, per-item and per-order quantity caps, and durable JSON persistence. Day 1 of 5 — status flow, sold-out/stock, day summary and export, then staff auth, rate limiting and the gateway mount to follow.
+
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
 Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, `11 - HireApi`, and `12 - PetBoardingApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
