@@ -1,0 +1,15 @@
+{
+  "name": "food-truck-api",
+  "version": "0.1.0",
+  "description": "Food truck menu and order queue API: GST-inclusive menu prices in integer cents, prep-time estimates from queue depth, JSON persistence",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
