@@ -12,14 +12,21 @@ test("GST is one eleventh of the inclusive total, rounded", () => {
   assert.equal(priced.subtotalExGstCents, 1000);
 });
 
-test("only queued orders hold the kitchen", () => {
+test("queued and preparing orders hold the kitchen; finished ones do not", () => {
   const orders = [
     { id: 1, status: "collected", prepMinutes: 30 },
-    { id: 2, status: "queued", prepMinutes: 8 },
-    { id: 3, status: "ready", prepMinutes: 12 },
+    { id: 2, status: "preparing", prepMinutes: 6 },
+    { id: 3, status: "queued", prepMinutes: 8 },
+    { id: 4, status: "queued", prepMinutes: 2 },
+    { id: 5, status: "ready", prepMinutes: 12 },
+    { id: 6, status: "cancelled", prepMinutes: 20 },
   ];
-  assert.equal(estimateWaitMinutes(orders, 4), 12);
-  assert.equal(queuePosition(orders, orders[1]), 1);
+  // Preparing (6) + queued (8 + 2) ahead, plus the new order's 4.
+  assert.equal(estimateWaitMinutes(orders, 4), 20);
+  // The preparing order counts ahead of both queued orders.
+  assert.equal(queuePosition(orders, orders[2]), 2);
+  assert.equal(queuePosition(orders, orders[3]), 3);
+  assert.equal(queuePosition(orders, orders[1]), null);
   assert.equal(queuePosition(orders, orders[0]), null);
 });
 

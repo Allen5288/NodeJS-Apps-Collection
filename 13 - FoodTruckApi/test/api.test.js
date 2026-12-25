@@ -164,9 +164,9 @@ test("404, 405, unknown query and bad JSON use the one error shape", async () =>
     const wrongMethod = await fetch(`${base}/menu`, { method: "POST" });
     assert.equal(wrongMethod.status, 405);
 
-    const badQuery = await fetch(`${base}/orders?status=queued`);
+    const badQuery = await fetch(`${base}/orders?sort=oldest`);
     assert.equal(badQuery.status, 400);
-    assert.match((await badQuery.json()).details.join("\n"), /unknown query parameter: status/);
+    assert.match((await badQuery.json()).details.join("\n"), /unknown query parameter: sort/);
 
     const badJson = await fetch(`${base}/orders`, {
       method: "POST",
