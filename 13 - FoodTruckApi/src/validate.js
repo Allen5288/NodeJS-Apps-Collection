@@ -1,4 +1,5 @@
 import { getMenuItem } from "./menu.js";
+import { STATUSES, isStatus } from "./status.js";
 
 // Strict validation for a placed order. Every problem is
 // collected and returned together so the customer fixes the
@@ -98,4 +99,41 @@ export function validateOrderInput(input) {
 
   if (errors.length > 0) return { errors, value: null };
   return { errors, value: { customerName, notes, lines } };
+}
+
+// Validation for a status move: { status, reason? }. This only
+// checks the shape — a real status name, no unknown fields, and
+// a reason only when cancelling. Whether the move itself is
+// allowed from the order's current status is the transition
+// guard in src/status.js, answered with a 409, because the same
+// body is valid for one order and not for another.
+const ALLOWED_STATUS_FIELDS = new Set(["status", "reason"]);
+
+export function validateStatusInput(input) {
+  const errors = [];
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    return { errors: ["body must be a JSON object"], value: null };
+  }
+  for (const key of Object.keys(input)) {
+    if (!ALLOWED_STATUS_FIELDS.has(key)) errors.push(`unknown field: ${key}`);
+  }
+
+  if (!isStatus(input.status)) {
+    errors.push(`status must be one of: ${STATUSES.join(", ")}`);
+  }
+
+  let reason = null;
+  if (input.reason !== undefined && input.reason !== null) {
+    if (input.status !== "cancelled") {
+      errors.push("reason is only allowed when cancelling an order");
+    }
+    reason = cleanString(input.reason);
+    if (!reason) errors.push("reason must not be blank when given");
+    if (reason.length > 200) {
+      errors.push("reason must be 200 characters or fewer");
+    }
+  }
+
+  if (errors.length > 0) return { errors, value: null };
+  return { errors, value: { status: input.status, reason } };
 }
