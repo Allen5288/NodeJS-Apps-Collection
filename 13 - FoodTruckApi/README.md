@@ -4,7 +4,8 @@ An order API for a food truck: the customer reads the menu,
 places an order under their name, and is told honestly how long
 it will take — based on the orders already in the kitchen queue,
 not a fixed "ten minutes" that falls apart at the lunch rush.
-The kitchen works the queue oldest first.
+The kitchen works the queue oldest first, moving each order
+`queued -> preparing -> ready -> collected` as it goes.
 
 ## What it does for the business
 
@@ -23,7 +24,15 @@ The kitchen works the queue oldest first.
   the order when it is placed, so a later menu edit cannot
   rewrite what a customer was told. The live `queuePosition`
   is computed on read, because that does move.
-- Orders a kitchen can work: list is oldest first, duplicate
+- A status flow the kitchen cannot fumble: orders move
+  `queued -> preparing -> ready -> collected`, one step at a
+  time, and can only be cancelled while still queued — once
+  cooking has started the ingredients are spent. A refused
+  move is a `409` naming the moves that are allowed, every
+  move is timestamped into `statusHistory`, and cancelling
+  frees the queue slot for everyone behind straight away.
+- Orders a kitchen can work: list is oldest first (filter it
+  with `?status=` for the kitchen board), duplicate
   items merge into one line, quantities are capped per item
   and per order so a typo cannot order the whole truck, and
   every validation problem is named in one `422` instead of
@@ -55,13 +64,45 @@ depth (`src/queue.js`), and stores it as `queued` with
 built-in `node:http` and `node:test` only, ESM throughout,
 same shape as the PetBoardingApi case.
 
+## 2026-12-26 — Day 2: guarded status flow and cancel rules
+
+Commit 2 of 5. `PATCH /orders/:id/status` takes
+`{ status, reason? }` and moves an order one guarded step
+(`src/status.js` holds the map, pure and unit-tested):
+`queued -> preparing -> ready -> collected`, plus
+`queued -> cancelled`. No skipping, no going backwards, no
+repeating the current status, and no cancel once cooking has
+started — a refused move is a `409 INVALID_TRANSITION` naming
+the allowed next statuses, and nothing is written. A malformed
+body (unknown field, a status name that does not exist, a
+`reason` on a move that is not a cancel) is a `422` naming
+every problem, the same split as order placement: shape is
+validation, state is conflict. Cancelling records an optional
+`reason` as `cancelReason`. Every move stamps
+`preparingAt` / `readyAt` / `collectedAt` / `cancelledAt`,
+`updatedAt`, and an entry in `statusHistory`; orders placed
+before this commit gain a history seeded from `placedAt` on
+their first move. Responses carry `allowedNextStatuses`,
+computed on read, so a kitchen screen renders exactly the
+buttons that will work.
+
+The queue now counts what the kitchen still owes: `preparing`
+orders hold the kitchen (their full prep time — the API does
+not know how far through the cook is, so quotes stay honest)
+and count ahead of queued orders in `queuePosition`, while
+`ready`, `collected` and `cancelled` orders hold nothing, so
+a cancellation shortens the quote for the next customer
+immediately. `GET /orders?status=queued` (any of the five
+statuses) is the kitchen board; an unknown status, a repeated
+parameter or an unknown parameter is a `400` naming it.
+
 ## Five-day plan
 
-1. Day 1 (this commit): menu, place/list/get orders,
+1. Day 1 (done): menu, place/list/get orders,
    GST-inclusive totals, prep-time estimate from queue depth.
-2. Day 2: order status flow — `queued -> preparing -> ready
-   -> collected`, plus cancel — so the queue position and the
-   wait only count orders the kitchen still owes.
+2. Day 2 (this commit): guarded status flow
+   `queued -> preparing -> ready -> collected`, cancel only
+   while queued, `?status=` kitchen board.
 3. Day 3: sold-out / stock counts per menu item, checked at
    placement so the truck never sells the last brownie twice.
 4. Day 4: day summary (orders, takings, GST, best sellers)
@@ -83,7 +124,15 @@ curl -X POST http://localhost:3005/orders \
   -H 'Content-Type: application/json' \
   -d '{"customerName":"Mia Chen","items":[{"itemId":"smashed-burger","qty":2},{"itemId":"fries","qty":1}],"notes":"no pickles"}'
 curl http://localhost:3005/orders
+curl 'http://localhost:3005/orders?status=queued'
 curl http://localhost:3005/orders/1
+curl -X PATCH http://localhost:3005/orders/1/status \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"preparing"}'
+# Cancelling works only while an order is still queued:
+curl -X PATCH http://localhost:3005/orders/2/status \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"cancelled","reason":"train to catch"}'
 curl http://localhost:3005/health
 ```
 
@@ -100,14 +149,22 @@ curl http://localhost:3005/health
   in turn, with prep times simply added. Real parallel grills
   finish sooner; the estimate errs on the honest side.
 - The quoted wait is the promise at placement, not a live
-  countdown: if the kitchen falls behind, `queuePosition`
-  still moves but the estimate is not revised until the status
-  flow lands on day 2.
+  countdown: if the kitchen falls behind, `queuePosition` and
+  `status` still move but the estimate stored on the order is
+  not revised. A preparing order counts its full prep time in
+  new quotes, because remaining time on the grill is not
+  tracked — the quote can be a few minutes pessimistic.
+- Cancelling is only possible while queued, and there is no
+  refund logic: money has not moved through this API, so a
+  customer who paid at the window settles with the truck.
+  Nothing notifies the customer when an order turns `ready`;
+  the name is called out, as at a real truck.
 - No payments and no customer accounts: the API prices the
   order and queues it; money moves by the truck's usual means
   and the name on the order is how it is called out.
-- Placing an order is open, as it is at the window; the staff
-  side gets its API key and rate limiting on day 5, before
-  this is reachable from anywhere but localhost.
+- Placing an order is open, as it is at the window, and status
+  moves are open too for now; the staff side gets its API key
+  and rate limiting on day 5, before this is reachable from
+  anywhere but localhost.
 - Single file, single process: `data/orders.json` suits one
   truck, not concurrent writers.
