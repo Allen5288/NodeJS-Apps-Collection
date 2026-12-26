@@ -31,6 +31,12 @@ The kitchen works the queue oldest first, moving each order
   move is a `409` naming the moves that are allowed, every
   move is timestamped into `statusHistory`, and cancelling
   frees the queue slot for everyone behind straight away.
+- Never sells the last brownie twice: every menu item starts
+  the day with a stock count, `GET /menu` shows what is left
+  and crosses out sold-out items, and an order the truck
+  cannot fill is refused whole at placement — no partial
+  order, no portions held. Cancelling a queued order puts its
+  portions back on the board.
 - Orders a kitchen can work: list is oldest first (filter it
   with `?status=` for the kitchen board), duplicate
   items merge into one line, quantities are capped per item
@@ -96,15 +102,50 @@ immediately. `GET /orders?status=queued` (any of the five
 statuses) is the kitchen board; an unknown status, a repeated
 parameter or an unknown parameter is a `400` naming it.
 
+## 2026-12-27 — Day 3: sold-out and stock counts
+
+Commit 3 of 5. Each menu item now starts the day with a
+`dailyStock` count (`src/menu.js` — 40 smashed burgers, 12
+brownies, and so on), and what is left is worked out in
+`src/stock.js` rather than stored as a counter: starting
+count, plus staff adjustments, minus the portions in orders
+that were not cancelled. There is no second number to drift
+from the order book, cancelling a queued order returns its
+portions with no extra code, and a restart recounts from the
+same file. `GET /menu` carries `stockRemaining` and `soldOut`
+on every item, so the board crosses an item out before a
+customer orders it.
+
+`POST /orders` checks stock after validation and before
+anything is written: if any line cannot be filled, the whole
+order is a `409 INSUFFICIENT_STOCK` naming every short line
+("Brownie (brownie): requested 3, only 2 left", or "is sold
+out"), and no portions are held by the lines that could have
+been filled. The body was well-formed, so it is a conflict
+with the state of the truck, not a `422` — the same split as
+the status flow. The check and the insert happen with no
+`await` between them in one process, so two orders racing
+for the last brownie cannot both pass.
+
+Staff record what changes outside an order with
+`POST /menu/:id/stock-adjustments` `{ delta, reason? }` — a
+fresh tray (+12), a dropped one (-6) — stored with the order
+book in `data/orders.json` (files written before today load
+unchanged, and their orders still count against stock).
+Adjusting below zero is a `409`: portions already promised
+to queued orders are not staff's to write off. Marking an
+item sold out is a delta of exactly what is left.
+
 ## Five-day plan
 
 1. Day 1 (done): menu, place/list/get orders,
    GST-inclusive totals, prep-time estimate from queue depth.
-2. Day 2 (this commit): guarded status flow
+2. Day 2 (done): guarded status flow
    `queued -> preparing -> ready -> collected`, cancel only
    while queued, `?status=` kitchen board.
-3. Day 3: sold-out / stock counts per menu item, checked at
-   placement so the truck never sells the last brownie twice.
+3. Day 3 (this commit): sold-out / stock counts per menu
+   item, checked at placement so the truck never sells the
+   last brownie twice.
 4. Day 4: day summary (orders, takings, GST, best sellers)
    and a CSV export of the day's orders for the accountant.
 5. Day 5: API key on staff writes, write rate limiting, and
@@ -133,6 +174,11 @@ curl -X PATCH http://localhost:3005/orders/1/status \
 curl -X PATCH http://localhost:3005/orders/2/status \
   -H 'Content-Type: application/json' \
   -d '{"status":"cancelled","reason":"train to catch"}'
+# Staff: a fresh tray of brownies, or mark an item sold out by
+# adjusting away exactly what GET /menu says is left:
+curl -X POST http://localhost:3005/menu/brownie/stock-adjustments \
+  -H 'Content-Type: application/json' \
+  -d '{"delta":12,"reason":"second tray out of the oven"}'
 curl http://localhost:3005/health
 ```
 
@@ -142,9 +188,16 @@ curl http://localhost:3005/health
 
 ## Honest limits
 
-- The menu is in code (`src/menu.js`): changing a price or an
-  item is a deploy until a menu-editing endpoint earns its
-  place. Stock and sold-out state arrive on day 3.
+- The menu is in code (`src/menu.js`): changing a price, an
+  item or a starting stock count is a deploy until a
+  menu-editing endpoint earns its place. The counts are one
+  day's prep: there is no automatic midnight reset, because
+  the truck's day ends when it closes, not at midnight — a
+  fresh day starts from a fresh data file (or adjustments
+  back up to the starting counts). Stock is counted per menu
+  item, not per ingredient, so running out of buns does not
+  by itself sell out all three burgers; staff adjust each
+  affected item.
 - The kitchen is modelled as one cook working orders strictly
   in turn, with prep times simply added. Real parallel grills
   finish sooner; the estimate errs on the honest side.
@@ -162,9 +215,9 @@ curl http://localhost:3005/health
 - No payments and no customer accounts: the API prices the
   order and queues it; money moves by the truck's usual means
   and the name on the order is how it is called out.
-- Placing an order is open, as it is at the window, and status
-  moves are open too for now; the staff side gets its API key
-  and rate limiting on day 5, before this is reachable from
-  anywhere but localhost.
+- Placing an order is open, as it is at the window, and
+  status moves and stock adjustments are open too for now;
+  the staff side gets its API key and rate limiting on day 5,
+  before this is reachable from anywhere but localhost.
 - Single file, single process: `data/orders.json` suits one
   truck, not concurrent writers.
