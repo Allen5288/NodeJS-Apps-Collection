@@ -137,3 +137,45 @@ export function validateStatusInput(input) {
   if (errors.length > 0) return { errors, value: null };
   return { errors, value: { status: input.status, reason } };
 }
+
+// Validation for a staff stock adjustment: { delta, reason? }.
+// delta is how many portions were gained or lost outside an
+// order — a fresh batch of brownies (+12), a dropped tray (-6),
+// the last of the halloumi used for staff meals. Whether the
+// adjustment would take the count below zero depends on what
+// is left right now, so that is a 409 in the route, not a 422
+// here — the same split as order placement vs stock.
+const ALLOWED_STOCK_FIELDS = new Set(["delta", "reason"]);
+export const MAX_STOCK_DELTA = 200;
+
+export function validateStockAdjustmentInput(input) {
+  const errors = [];
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    return { errors: ["body must be a JSON object"], value: null };
+  }
+  for (const key of Object.keys(input)) {
+    if (!ALLOWED_STOCK_FIELDS.has(key)) errors.push(`unknown field: ${key}`);
+  }
+
+  if (
+    !Number.isInteger(input.delta) ||
+    input.delta === 0 ||
+    Math.abs(input.delta) > MAX_STOCK_DELTA
+  ) {
+    errors.push(
+      `delta must be a whole number from -${MAX_STOCK_DELTA} to ${MAX_STOCK_DELTA}, not zero`,
+    );
+  }
+
+  let reason = null;
+  if (input.reason !== undefined && input.reason !== null) {
+    reason = cleanString(input.reason);
+    if (!reason) errors.push("reason must not be blank when given");
+    if (reason.length > 200) {
+      errors.push("reason must be 200 characters or fewer");
+    }
+  }
+
+  if (errors.length > 0) return { errors, value: null };
+  return { errors, value: { delta: input.delta, reason } };
+}

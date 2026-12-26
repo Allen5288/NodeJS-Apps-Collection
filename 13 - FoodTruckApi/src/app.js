@@ -1,11 +1,22 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { MENU } from "./menu.js";
+import { MENU, getMenuItem } from "./menu.js";
 import { priceOrder } from "./pricing.js";
 import { estimateWaitMinutes, orderPrepMinutes, queuePosition } from "./queue.js";
 import { STATUSES, allowedNextStatuses, canTransition, isStatus } from "./status.js";
 import { OrderStore } from "./store.js";
-import { validateOrderInput, validateStatusInput } from "./validate.js";
+import {
+  findShortages,
+  menuWithStock,
+  presentMenuItem,
+  shortageMessage,
+  stockRemaining,
+} from "./stock.js";
+import {
+  validateOrderInput,
+  validateStatusInput,
+  validateStockAdjustmentInput,
+} from "./validate.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -88,7 +99,13 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         if (bad.length > 0) {
           return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
         }
-        return sendJson(res, 200, { items: MENU, pricesIncludeGst: true });
+        // Each item carries what is left right now, so the
+        // board can cross out a sold-out item before a customer
+        // orders it, not after.
+        return sendJson(res, 200, {
+          items: menuWithStock(MENU, store.all(), store.allStockAdjustments()),
+          pricesIncludeGst: true,
+        });
       }
 
       if (path === "/orders") {
@@ -123,6 +140,31 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
           if (errors.length > 0) {
             return sendError(res, 422, "VALIDATION_FAILED", "order is not valid", errors);
           }
+          // Stock is checked at placement, all-or-nothing: if
+          // any line cannot be filled the whole order is a 409
+          // naming every short line, and nothing is written —
+          // no partial order, no portions held. The body was
+          // well-formed, so this is a conflict with the state of
+          // the truck, not a 422. There is no await between this
+          // check and the insert below, and the store is one
+          // process, so two orders racing for the last brownie
+          // cannot both pass: the second one recounts after the
+          // first is in the book.
+          const shortages = findShortages(
+            value.lines,
+            MENU,
+            store.all(),
+            store.allStockAdjustments(),
+          );
+          if (shortages.length > 0) {
+            return sendError(
+              res,
+              409,
+              "INSUFFICIENT_STOCK",
+              "some items cannot be filled",
+              shortages.map(shortageMessage),
+            );
+          }
           const priced = priceOrder(value.lines);
           const prepMinutes = orderPrepMinutes(priced.lines);
           const estimatedPrepMinutes = estimateWaitMinutes(store.all(), prepMinutes);
@@ -155,6 +197,58 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         }
 
         return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET or POST");
+      }
+
+      const stockMatch = /^\/menu\/([a-z0-9-]+)\/stock-adjustments$/.exec(path);
+      if (stockMatch) {
+        if (req.method !== "POST") {
+          return sendError(res, 405, "METHOD_NOT_ALLOWED", "use POST");
+        }
+        const bad = unknownQuery(url.searchParams);
+        if (bad.length > 0) {
+          return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
+        }
+        const item = getMenuItem(stockMatch[1]);
+        if (!item) return sendError(res, 404, "NOT_FOUND", "menu item not found");
+        const input = await readJsonBody(req);
+        const { errors, value } = validateStockAdjustmentInput(input);
+        if (errors.length > 0) {
+          return sendError(
+            res,
+            422,
+            "VALIDATION_FAILED",
+            "stock adjustment is not valid",
+            errors,
+          );
+        }
+        // Staff can record a fresh batch or a loss, but cannot
+        // adjust below zero: portions already promised to
+        // queued orders are not theirs to write off. Marking an
+        // item sold out is a delta of exactly what is left.
+        const remaining = stockRemaining(
+          item,
+          store.all(),
+          store.allStockAdjustments(),
+        );
+        if (remaining + value.delta < 0) {
+          return sendError(
+            res,
+            409,
+            "INSUFFICIENT_STOCK",
+            `cannot adjust ${item.name} below zero`,
+            [`${item.name} (${item.id}): only ${remaining} left`],
+          );
+        }
+        const adjustment = store.addStockAdjustment({
+          itemId: item.id,
+          delta: value.delta,
+          reason: value.reason,
+          at: new Date(now()).toISOString(),
+        });
+        return sendJson(res, 201, {
+          adjustment,
+          item: presentMenuItem(item, store.all(), store.allStockAdjustments()),
+        });
       }
 
       const statusMatch = /^\/orders\/(\d+)\/status$/.exec(path);

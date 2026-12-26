@@ -9,10 +9,22 @@ export class OrderStore {
   constructor(filePath = null) {
     this.filePath = filePath;
     this.orders = [];
+    this.stockAdjustments = [];
     this.nextId = 1;
     if (filePath && existsSync(filePath)) {
       const parsed = JSON.parse(readFileSync(filePath, "utf8"));
       this.orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+      // Files written before stock counts existed have no
+      // stockAdjustments; they simply start with none.
+      this.stockAdjustments = Array.isArray(parsed.stockAdjustments)
+        ? parsed.stockAdjustments.filter(
+            (entry) =>
+              entry !== null &&
+              typeof entry === "object" &&
+              typeof entry.itemId === "string" &&
+              Number.isInteger(entry.delta),
+          )
+        : [];
       this.nextId =
         Number.isInteger(parsed.nextId) && parsed.nextId > 0
           ? parsed.nextId
@@ -36,6 +48,16 @@ export class OrderStore {
     return stored;
   }
 
+  allStockAdjustments() {
+    return [...this.stockAdjustments];
+  }
+
+  addStockAdjustment(adjustment) {
+    this.stockAdjustments.push(adjustment);
+    this.save();
+    return adjustment;
+  }
+
   update(id, order) {
     const index = this.orders.findIndex((entry) => entry.id === id);
     if (index === -1) return null;
@@ -50,7 +72,15 @@ export class OrderStore {
     const tmpPath = `${this.filePath}.tmp`;
     writeFileSync(
       tmpPath,
-      `${JSON.stringify({ nextId: this.nextId, orders: this.orders }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          nextId: this.nextId,
+          orders: this.orders,
+          stockAdjustments: this.stockAdjustments,
+        },
+        null,
+        2,
+      )}\n`,
     );
     const fd = openSync(tmpPath, "r");
     try {
