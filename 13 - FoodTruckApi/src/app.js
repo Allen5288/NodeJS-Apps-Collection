@@ -4,7 +4,9 @@ import { MENU, getMenuItem } from "./menu.js";
 import { priceOrder } from "./pricing.js";
 import { estimateWaitMinutes, orderPrepMinutes, queuePosition } from "./queue.js";
 import { STATUSES, allowedNextStatuses, canTransition, isStatus } from "./status.js";
+import { ordersToCsv } from "./csv.js";
 import { OrderStore } from "./store.js";
+import { summariseDay } from "./summary.js";
 import {
   findShortages,
   menuWithStock,
@@ -33,6 +35,15 @@ function sendError(res, status, code, message, details) {
   const body = { code, message, correlationId: randomUUID() };
   if (details) body.details = details;
   sendJson(res, status, body);
+}
+
+function sendCsv(res, filename, text) {
+  res.writeHead(200, {
+    "Content-Type": "text/csv; charset=utf-8",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Content-Length": Buffer.byteLength(text),
+  });
+  res.end(text);
 }
 
 function readJsonBody(req) {
@@ -197,6 +208,38 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         }
 
         return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET or POST");
+      }
+
+      // End of day for the operator: orders, takings and GST
+      // from the order book, best sellers, and what is sold
+      // out. Derived on read (src/summary.js), never stored,
+      // so it cannot disagree with the orders behind it.
+      // Cancelled orders are reported separately and kept out
+      // of the takings. Open like the other staff reads until
+      // the day-5 staff API key.
+      if (path === "/summary") {
+        if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        const bad = unknownQuery(url.searchParams);
+        if (bad.length > 0) {
+          return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
+        }
+        return sendJson(
+          res,
+          200,
+          summariseDay(store.all(), MENU, store.allStockAdjustments()),
+        );
+      }
+
+      // The same day as a file for the accountant: one row per
+      // order, cancelled included with their status, money in
+      // integer cents. RFC 4180 quoting in src/csv.js.
+      if (path === "/orders.csv") {
+        if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        const bad = unknownQuery(url.searchParams);
+        if (bad.length > 0) {
+          return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
+        }
+        return sendCsv(res, "food-truck-orders.csv", ordersToCsv(store.all()));
       }
 
       const stockMatch = /^\/menu\/([a-z0-9-]+)\/stock-adjustments$/.exec(path);
