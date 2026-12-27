@@ -43,6 +43,12 @@ The kitchen works the queue oldest first, moving each order
   and per order so a typo cannot order the whole truck, and
   every validation problem is named in one `422` instead of
   one error at a time.
+- The day adds itself up: `GET /summary` is the end-of-day
+  read — orders by status, takings with the GST inside them,
+  what has been collected against what is still in progress,
+  best sellers, and what sold out — and `GET /orders.csv` is
+  the same day as a file for the accountant. Cancelled orders
+  never count as takings, but they are never hidden either.
 - Orders survive a restart: orders live in `data/orders.json`,
   saved atomically with fsync on every change, so the queue is
   still there after a reboot or a power cut.
@@ -136,6 +142,37 @@ Adjusting below zero is a `409`: portions already promised
 to queued orders are not staff's to write off. Marking an
 item sold out is a delta of exactly what is left.
 
+## 2026-12-28 — Day 4: day summary and CSV export
+
+Commit 4 of 5. `GET /summary` (`src/summary.js`) works the
+day out from the order book on read, the same way stock is
+derived, so it cannot disagree with the orders behind it:
+total and per-status order counts, takings in GST-inclusive
+cents with `gstCents` and `subtotalExGstCents` summed from
+the figures snapshotted onto each order at placement (never
+recomputed from today's menu), `collectedCents` against
+`inProgressCents` (queued / preparing / ready — taken, not
+yet handed over), average order value, portions sold, best
+sellers by portions then revenue, and the stock board with
+what sold out.
+
+Takings are the orders that were not cancelled: a cancelled
+order was never cooked and any money taken at the window is
+settled back, so counting it would overstate the day.
+Cancelled orders are reported separately
+(`cancelledOrders` / `cancelledCents`) rather than dropped,
+so the summary still accounts for every order placed.
+
+`GET /orders.csv` (`src/csv.js`) is the same day as a file
+for the accountant: one row per order, oldest first,
+cancelled included with their status, money in integer-cent
+columns so the spreadsheet sums exactly what was charged.
+It is RFC 4180, not a comma join — names and notes with
+commas, quotes or line breaks are quoted with quotes doubled,
+rows end CRLF — and customer-typed text starting with
+`= + - @` gets a leading apostrophe so it cannot open as a
+spreadsheet formula.
+
 ## Five-day plan
 
 1. Day 1 (done): menu, place/list/get orders,
@@ -143,11 +180,12 @@ item sold out is a delta of exactly what is left.
 2. Day 2 (done): guarded status flow
    `queued -> preparing -> ready -> collected`, cancel only
    while queued, `?status=` kitchen board.
-3. Day 3 (this commit): sold-out / stock counts per menu
+3. Day 3 (done): sold-out / stock counts per menu
    item, checked at placement so the truck never sells the
    last brownie twice.
-4. Day 4: day summary (orders, takings, GST, best sellers)
-   and a CSV export of the day's orders for the accountant.
+4. Day 4 (this commit): day summary (orders, takings, GST,
+   best sellers) and a CSV export of the day's orders for
+   the accountant.
 5. Day 5: API key on staff writes, write rate limiting, and
    mounting in the showcase gateway. Case finished.
 
@@ -179,6 +217,9 @@ curl -X PATCH http://localhost:3005/orders/2/status \
 curl -X POST http://localhost:3005/menu/brownie/stock-adjustments \
   -H 'Content-Type: application/json' \
   -d '{"delta":12,"reason":"second tray out of the oven"}'
+# End of day: the summary, and the file for the accountant:
+curl http://localhost:3005/summary
+curl -OJ http://localhost:3005/orders.csv
 curl http://localhost:3005/health
 ```
 
@@ -216,8 +257,12 @@ curl http://localhost:3005/health
   order and queues it; money moves by the truck's usual means
   and the name on the order is how it is called out.
 - Placing an order is open, as it is at the window, and
-  status moves and stock adjustments are open too for now;
-  the staff side gets its API key and rate limiting on day 5,
-  before this is reachable from anywhere but localhost.
+  status moves, stock adjustments, the summary and the CSV
+  export are open too for now; the staff side gets its API
+  key and rate limiting on day 5, before this is reachable
+  from anywhere but localhost. The summary and the export
+  cover the whole order book, because one book is one day
+  (a fresh day is a fresh data file, as with stock counts) —
+  there is no date filter to get wrong.
 - Single file, single process: `data/orders.json` suits one
   truck, not concurrent writers.
