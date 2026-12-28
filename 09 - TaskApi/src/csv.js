@@ -34,7 +34,10 @@ const COLUMNS = [
 ];
 
 function escapeCsvField(value) {
-  const text = value === null || value === undefined ? '' : String(value);
+  let text = value === null || value === undefined ? '' : String(value);
+  if (typeof value === 'string' && (/^[\t\r]/.test(text) || /^[=+\-@]/.test(text.trimStart()))) {
+    text = `'${text}`;
+  }
   if (/[",\r\n]/.test(text)) {
     return `"${text.replaceAll('"', '""')}"`;
   }

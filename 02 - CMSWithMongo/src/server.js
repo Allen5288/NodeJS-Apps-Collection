@@ -15,8 +15,12 @@ const PORT = process.env.PORT || 5000; // Changed to 5000 to match frontend
 const MONGO_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/cms";
 
 // CORS configuration
+const allowedOrigins = (process.env.CORS_ORIGINS || "http://localhost:3000,http://127.0.0.1:3000")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 const corsOptions = {
-  origin: ["http://localhost:3000", "http://127.0.0.1:3000"], // Frontend URLs
+  origin: allowedOrigins, // Frontend URLs
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   credentials: true,
@@ -28,7 +32,7 @@ app.use(cors(corsOptions));
 // Rate limiting middleware
 const rateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 500, // Limit each IP to 50 requests per windowMs
+  max: 500, // Limit each IP to 500 requests per windowMs
   message: {
     error: "Too many requests from this IP, please try again later.",
   },
@@ -39,21 +43,30 @@ const rateLimiter = rateLimit({
 // Apply rate limiting middleware to all requests
 app.use(rateLimiter);
 
-// Body parser middleware
-app.use(bodyParser.json());
+// Body parser middleware with explicit size limit
+app.use(bodyParser.json({ limit: "100kb" }));
 
 // FILE UPLOAD MIDDLEWARE - MUST COME BEFORE ROUTES!
 app.use(fileUpload({
   createParentPath: true,
-  limits: { 
+  safeFileNames: true,
+  preserveExtension: true,
+  limits: {
     fileSize: 5 * 1024 * 1024 // 5MB max file size
   },
   abortOnLimit: true,
   responseOnLimit: "File size limit has been reached",
 }));
 
-// Serve static files for uploaded images
-app.use('/uploads', express.static(path.join(__dirname, '..', 'public', 'uploads')));
+// Serve static files for uploaded images without MIME sniffing
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  },
+  express.static(path.join(__dirname, '..', 'public', 'uploads')),
+);
 
 
 

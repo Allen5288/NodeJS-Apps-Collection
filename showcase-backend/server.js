@@ -73,12 +73,18 @@ function clampStr(val, maxLen) {
 function applyCors(req, res) {
   const allowed = getAllowedOrigins();
   const origin = req.headers.origin || "";
-  if (
-    origin &&
-    (allowed.includes(origin) ||
-      origin.startsWith("http://localhost:") ||
-      origin.startsWith("http://127.0.0.1:"))
-  ) {
+  let originAllowed = Boolean(origin && allowed.includes(origin));
+  if (!originAllowed && origin) {
+    try {
+      const parsed = new URL(origin);
+      originAllowed =
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+    } catch {
+      originAllowed = false;
+    }
+  }
+  if (originAllowed) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
@@ -88,6 +94,9 @@ function applyCors(req, res) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cache-Control", "no-store");
 }
 
@@ -400,7 +409,12 @@ export function createShowcaseServer(options = {}) {
       return;
     }
 
-    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    let url;
+    try {
+      url = new URL(req.url || "/", "http://localhost");
+    } catch {
+      return sendJson(res, 400, { code: "BAD_REQUEST", message: "Malformed request URL" });
+    }
     const p = url.pathname;
 
     // Gateway meta & health (exempt from rate limits for Cloud Run probes)
@@ -772,4 +786,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   server.listen(port, "0.0.0.0", () => {
     console.log(`NodeJS Showcase Gateway listening on http://0.0.0.0:${port}`);
   });
+  const shutdown = (sig) => {
+    console.log(`Received ${sig}, shutting down gracefully...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5_000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }

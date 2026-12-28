@@ -15,7 +15,7 @@ exports.auth = (req, res, next) => {
     return res.status(401).json({ error: "Unauthorized for extract" });
   }
 
-  jwt.verify(authToken, app.jwtSecret, async (err, decoded) => {
+  jwt.verify(authToken, app.jwtSecret, { algorithms: ["HS256"] }, async (err, decoded) => {
     if (err) {
       return res.status(401).json({ error: "Unauthorized for jwt.verify" });
     }
