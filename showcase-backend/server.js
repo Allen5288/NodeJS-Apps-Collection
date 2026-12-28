@@ -18,6 +18,10 @@ import { Store as HireStore } from "../11 - HireApi/src/store.js";
 // gateway mounts createApp directly.
 import { createApp as createPetBoardingServer } from "../12 - PetBoardingApi/src/app.js";
 import { BookingStore as PetBoardingStore } from "../12 - PetBoardingApi/src/store.js";
+// FoodTruckApi has the same shape: HTTP layer in app.js,
+// server.js is the standalone entrypoint that listens.
+import { createApp as createFoodTruckServer } from "../13 - FoodTruckApi/src/app.js";
+import { OrderStore as FoodTruckStore } from "../13 - FoodTruckApi/src/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_KEY = process.env.SHOWCASE_API_KEY || "showcase-demo-key";
@@ -143,6 +147,7 @@ function seedSubStores(dataRoot) {
   const quotesFile = path.join(dataRoot, "quotes.json");
   const hireFile = path.join(dataRoot, "hire-bookings.json");
   const petBoardingFile = path.join(dataRoot, "pet-bookings.json");
+  const foodTruckFile = path.join(dataRoot, "food-truck-orders.json");
 
   fs.mkdirSync(bookingDir, { recursive: true });
   const bookingsPath = path.join(bookingDir, "bookings.json");
@@ -302,7 +307,64 @@ function seedSubStores(dataRoot) {
     });
   }
 
-  return { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore };
+  const foodTruckStore = new FoodTruckStore(foodTruckFile);
+  if (foodTruckStore.orders.length === 0) {
+    // Seed orders are stamped relative to startup, never with
+    // a hardcoded date: the book is one day's trading, so the
+    // seeds are always "today" whenever the gateway starts.
+    // Totals follow the case's own rule — GST-inclusive cents,
+    // GST is one eleventh of the total, rounded — so the
+    // summary and CSV agree with the seeded orders.
+    const seedOrder = (customerName, status, minutesAgo, lines) => {
+      const placedAtMs = Date.now() - minutesAgo * 60 * 1000;
+      const placedAt = new Date(placedAtMs).toISOString();
+      const items = lines.map((line) => ({
+        ...line,
+        lineTotalCents: line.unitPriceCents * line.qty,
+      }));
+      const totalCents = items.reduce((sum, line) => sum + line.lineTotalCents, 0);
+      const gstCents = Math.round(totalCents / 11);
+      const prepMinutes = items.reduce(
+        (sum, line) => sum + line.prepMinutes * line.qty,
+        0,
+      );
+      foodTruckStore.insert({
+        customerName,
+        notes: null,
+        items,
+        itemCount: items.reduce((sum, line) => sum + line.qty, 0),
+        totalCents,
+        gstCents,
+        subtotalExGstCents: totalCents - gstCents,
+        status,
+        statusHistory: [{ status: "queued", at: placedAt }],
+        cancelReason: null,
+        preparingAt: status === "queued" ? null : placedAt,
+        readyAt: status === "collected" ? placedAt : null,
+        collectedAt: status === "collected" ? placedAt : null,
+        cancelledAt: null,
+        prepMinutes,
+        estimatedPrepMinutes: prepMinutes,
+        placedAt,
+        updatedAt: placedAt,
+        estimatedReadyAt: new Date(placedAtMs + prepMinutes * 60 * 1000).toISOString(),
+      });
+    };
+    seedOrder("Mia Chen", "collected", 35, [
+      { itemId: "smashed-burger", name: "Smashed Burger", qty: 1, unitPriceCents: 1890, prepMinutes: 8 },
+      { itemId: "lemonade", name: "Lemonade", qty: 1, unitPriceCents: 600, prepMinutes: 1 },
+    ]);
+    seedOrder("Jack Patel", "preparing", 12, [
+      { itemId: "chicken-burger", name: "Chicken Burger", qty: 2, unitPriceCents: 1750, prepMinutes: 7 },
+      { itemId: "fries", name: "Fries", qty: 1, unitPriceCents: 800, prepMinutes: 4 },
+    ]);
+    seedOrder("Sofia Nguyen", "queued", 4, [
+      { itemId: "halloumi-burger", name: "Halloumi Burger", qty: 1, unitPriceCents: 1650, prepMinutes: 6 },
+      { itemId: "brownie", name: "Brownie", qty: 2, unitPriceCents: 650, prepMinutes: 1 },
+    ]);
+  }
+
+  return { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore, foodTruckStore };
 }
 
 export function createShowcaseServer(options = {}) {
@@ -316,13 +378,14 @@ export function createShowcaseServer(options = {}) {
     process.env.BOOKING_API_KEY = DEMO_KEY;
   }
 
-  const { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore } = seedSubStores(dataRoot);
+  const { bookingDir, inventoryStore, taskStore, quoteStore, hireStore, petBoardingStore, foodTruckStore } = seedSubStores(dataRoot);
   const bookingServer = createBookingServer({ port: 0, host: "127.0.0.1", apiKeyConfigured: true, dataDir: bookingDir });
   const inventoryServer = createInventoryServer(inventoryStore, { apiKey: DEMO_KEY });
   const taskServer = createTaskServer(taskStore, { apiKey: DEMO_KEY });
   const quoteServer = createQuoteServer(quoteStore, { apiKey: DEMO_KEY });
   const hireServer = createHireServer(hireStore, { apiKey: DEMO_KEY });
   const petBoardingServer = createPetBoardingServer({ store: petBoardingStore, apiKey: DEMO_KEY });
+  const foodTruckServer = createFoodTruckServer({ store: foodTruckStore, apiKey: DEMO_KEY });
 
   let bookingCreates = 0;
 
@@ -424,7 +487,7 @@ export function createShowcaseServer(options = {}) {
         service: "nodejs-apps-showcase",
         region: process.env.K_SERVICE ? "us-central1" : "local",
         revision: process.env.K_REVISION || "dev",
-        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/hire/*", "/pet-boarding/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
+        mounted: ["/booking/*", "/inventory/*", "/tasks/*", "/quotes/*", "/hire/*", "/pet-boarding/*", "/food-truck/*", "/movies", "/api/products", "/api/v1/*", "/best-practices/error-demo"],
       });
     }
 
@@ -461,7 +524,7 @@ export function createShowcaseServer(options = {}) {
       });
     }
 
-    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi, 11 - HireApi, 12 - PetBoardingApi
+    // Mount real 07 - BookingApi, 08 - InventoryApi, 09 - TaskApi, 10 - QuoteApi, 11 - HireApi, 12 - PetBoardingApi, 13 - FoodTruckApi
     if (p === "/booking" || p.startsWith("/booking/")) {
       const subPath = p.slice("/booking".length) || "/";
       if (req.method === "POST" && subPath === "/bookings") {
@@ -559,6 +622,19 @@ export function createShowcaseServer(options = {}) {
         });
       }
       return forwardToSubServer(petBoardingServer, "/pet-boarding", req, res, url);
+    }
+
+
+    if (p === "/food-truck" || p.startsWith("/food-truck/")) {
+      const subPath = p.slice("/food-truck".length) || "/";
+      if (req.method === "POST" && subPath === "/orders" && foodTruckStore.orders.length >= MAX_SANDBOX_RECORDS) {
+        return sendJson(res, 429, {
+          code: "SANDBOX_CAPACITY_REACHED",
+          message: "Food truck sandbox capacity reached (50 records)",
+          correlationId: randomUUID(),
+        });
+      }
+      return forwardToSubServer(foodTruckServer, "/food-truck", req, res, url);
     }
 
     // 00 - Safe Error Handling Showcase
