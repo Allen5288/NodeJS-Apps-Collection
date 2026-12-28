@@ -396,3 +396,67 @@ test("mounted PetBoardingApi: seeded stays, summary, CSV export, demo-key write"
     await ctx.close();
   }
 });
+
+test("mounted FoodTruckApi: seeded queue, staff key, summary, CSV, order", async () => {
+  const ctx = await startTestServer();
+  try {
+    const health = await (await fetch(`${ctx.baseUrl}/health`)).json();
+    assert.ok(health.mounted.includes("/food-truck/*"));
+
+    // Customer side is open: menu with stock, and the queue.
+    const menu = await (await fetch(`${ctx.baseUrl}/food-truck/menu`)).json();
+    assert.ok(menu.items.some((item) => item.id === "smashed-burger"));
+    const list = await (await fetch(`${ctx.baseUrl}/food-truck/orders`)).json();
+    assert.ok(Array.isArray(list.orders) && list.orders.length >= 3);
+    assert.ok(list.orders.some((order) => order.customerName === "Mia Chen"));
+
+    // Staff reads need the demo key; without it they are 401.
+    assert.equal((await fetch(`${ctx.baseUrl}/food-truck/summary`)).status, 401);
+    assert.equal((await fetch(`${ctx.baseUrl}/food-truck/orders.csv`)).status, 401);
+
+    const meta = await (await fetch(`${ctx.baseUrl}/api/meta`)).json();
+    const staff = { "x-api-key": meta.demoApiKey };
+    const summary = await fetch(`${ctx.baseUrl}/food-truck/summary`, { headers: staff });
+    assert.equal(summary.status, 200);
+    const summaryBody = await summary.json();
+    assert.ok(summaryBody.takingsCents > 0);
+    assert.ok(summaryBody.gstCents > 0);
+
+    const csv = await fetch(`${ctx.baseUrl}/food-truck/orders.csv`, { headers: staff });
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(await csv.text(), /Mia Chen/);
+
+    // Placing an order is open and priced on the server:
+    // 2 x fries at 800c = 1600c, GST-inclusive.
+    const created = await fetch(`${ctx.baseUrl}/food-truck/orders`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customerName: "Taylor Smith",
+        items: [{ itemId: "fries", qty: 2 }],
+      }),
+    });
+    assert.equal(created.status, 201);
+    const order = await created.json();
+    assert.equal(order.status, "queued");
+    assert.equal(order.totalCents, 1600);
+
+    // Moving it is a staff write: keyless 401, demo key 200.
+    const keyless = await fetch(`${ctx.baseUrl}/food-truck/orders/${order.id}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "preparing" }),
+    });
+    assert.equal(keyless.status, 401);
+    const moved = await fetch(`${ctx.baseUrl}/food-truck/orders/${order.id}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...staff },
+      body: JSON.stringify({ status: "preparing" }),
+    });
+    assert.equal(moved.status, 200);
+    assert.equal((await moved.json()).status, "preparing");
+  } finally {
+    await ctx.close();
+  }
+});
