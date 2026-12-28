@@ -4,7 +4,9 @@ import { MENU, getMenuItem } from "./menu.js";
 import { priceOrder } from "./pricing.js";
 import { estimateWaitMinutes, orderPrepMinutes, queuePosition } from "./queue.js";
 import { STATUSES, allowedNextStatuses, canTransition, isStatus } from "./status.js";
+import { apiKeyFromEnv, isValidKey } from "./auth.js";
 import { ordersToCsv } from "./csv.js";
+import { FixedWindowRateLimiter, rateLimiterFromEnv } from "./rateLimit.js";
 import { OrderStore } from "./store.js";
 import { summariseDay } from "./summary.js";
 import {
@@ -31,10 +33,16 @@ function sendJson(res, status, body) {
   res.end(payload);
 }
 
-function sendError(res, status, code, message, details) {
+function sendError(res, status, code, message, details, headers) {
   const body = { code, message, correlationId: randomUUID() };
   if (details) body.details = details;
-  sendJson(res, status, body);
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload),
+    ...headers,
+  });
+  res.end(payload);
 }
 
 function sendCsv(res, filename, text) {
@@ -81,7 +89,70 @@ function unknownQuery(searchParams, allowed = new Set()) {
     .map((key) => `unknown query parameter: ${key}`);
 }
 
-export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
+export function createApp({
+  store = new OrderStore(),
+  now = Date.now,
+  apiKey = apiKeyFromEnv(),
+  rateLimit,
+} = {}) {
+  // Rate limiting is injectable the same way the key is: tests
+  // pass a small { max, windowMs } (or a ready limiter) and a
+  // `now` clock, pass `false` to disable it, and production
+  // leaves it unset so the environment decides
+  // (src/rateLimit.js). The earlier suites make far fewer than
+  // the default 60 writes a minute per server, so they run
+  // unchanged; they pass `apiKey: null` because their subject
+  // is not auth (see src/auth.js).
+  const rateLimiter =
+    rateLimit === false
+      ? null
+      : rateLimit instanceof FixedWindowRateLimiter
+        ? rateLimit
+        : rateLimit
+          ? new FixedWindowRateLimiter(rateLimit)
+          : rateLimiterFromEnv();
+
+  // Checked before auth, and every attempt counts: a staff
+  // request with a wrong key still costs a key check, and
+  // limiting only authorised requests would leave key guessing
+  // unlimited. Over the limit is a 429 in the usual error
+  // shape, with Retry-After (whole seconds until the window
+  // resets). The client address is the socket address only —
+  // X-Forwarded-For is not trusted, because any client can
+  // send it (see src/rateLimit.js). Public reads never call
+  // this.
+  function checkRateLimit(req, res) {
+    if (!rateLimiter) return true;
+    const result = rateLimiter.check(req.socket.remoteAddress || "unknown", now());
+    if (result.allowed) return true;
+    sendError(
+      res,
+      429,
+      "RATE_LIMITED",
+      `too many requests — retry in ${result.retryAfterSeconds} second(s)`,
+      undefined,
+      { "Retry-After": String(result.retryAfterSeconds) },
+    );
+    return false;
+  }
+
+  // The staff gate: rate limit first, then the key. A missing
+  // or wrong key is a 401 in the usual error shape and nothing
+  // is read or written.
+  function requireStaff(req, res) {
+    if (!checkRateLimit(req, res)) return false;
+    if (apiKey !== null && !isValidKey(req.headers["x-api-key"], apiKey)) {
+      sendError(
+        res,
+        401,
+        "UNAUTHORISED",
+        "a valid x-api-key header is required",
+      );
+      return false;
+    }
+    return true;
+  }
+
   // The stored order plus what is only true right now: its live
   // place in the queue and the status moves open to it. The wait
   // quoted at placement (estimatedPrepMinutes / estimatedReadyAt)
@@ -146,6 +217,10 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         }
 
         if (req.method === "POST") {
+          // Placing an order needs no key — it is the window —
+          // but it is a write that fsyncs the book, so it is
+          // rate-limited per IP like every other write.
+          if (!checkRateLimit(req, res)) return;
           const input = await readJsonBody(req);
           const { errors, value } = validateOrderInput(input);
           if (errors.length > 0) {
@@ -215,10 +290,11 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
       // out. Derived on read (src/summary.js), never stored,
       // so it cannot disagree with the orders behind it.
       // Cancelled orders are reported separately and kept out
-      // of the takings. Open like the other staff reads until
-      // the day-5 staff API key.
+      // of the takings. A staff read (day 5): takings are not
+      // for the queue board, so it needs the staff API key.
       if (path === "/summary") {
         if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        if (!requireStaff(req, res)) return;
         const bad = unknownQuery(url.searchParams);
         if (bad.length > 0) {
           return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
@@ -235,6 +311,7 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
       // integer cents. RFC 4180 quoting in src/csv.js.
       if (path === "/orders.csv") {
         if (req.method !== "GET") return sendError(res, 405, "METHOD_NOT_ALLOWED", "use GET");
+        if (!requireStaff(req, res)) return;
         const bad = unknownQuery(url.searchParams);
         if (bad.length > 0) {
           return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
@@ -247,6 +324,7 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         if (req.method !== "POST") {
           return sendError(res, 405, "METHOD_NOT_ALLOWED", "use POST");
         }
+        if (!requireStaff(req, res)) return;
         const bad = unknownQuery(url.searchParams);
         if (bad.length > 0) {
           return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
@@ -299,6 +377,7 @@ export function createApp({ store = new OrderStore(), now = Date.now } = {}) {
         if (req.method !== "PATCH") {
           return sendError(res, 405, "METHOD_NOT_ALLOWED", "use PATCH");
         }
+        if (!requireStaff(req, res)) return;
         const bad = unknownQuery(url.searchParams);
         if (bad.length > 0) {
           return sendError(res, 400, "INVALID_QUERY", "query is not valid", bad);
