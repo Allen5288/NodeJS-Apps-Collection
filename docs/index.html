@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://*.run.app http://localhost:* http://127.0.0.1:*; img-src 'self' https: data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Interactive Node.js API & Cloud Run showcase by Allen Xie — BookingApi, InventoryApi with CSV & webhooks, TaskApi, Movie System, and Safe Error Handling.">
@@ -143,9 +146,12 @@
     .hero-grid,.grid,.lab-grid,.two-fields{grid-template-columns:1fr}
     .nav{display:none}
   }
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+.skip-link{position:absolute;left:-9999px;top:0;z-index:1000;background:#111;color:#fff;padding:8px 14px;text-decoration:none}.skip-link:focus{left:0}
 </style>
 </head>
 <body>
+<a class="skip-link" href="#lab">Skip to interactive labs</a>
 
 <header class="topbar">
   <div class="wrap topbar-in">
@@ -161,7 +167,7 @@
       <a href="#lab">Live API Playground</a>
       <a href="#add">GCP Cloud Run</a>
     </nav>
-    <a class="btn dark sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    <a class="btn dark sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
   </div>
 </header>
 
@@ -391,7 +397,7 @@
         <h2 class="serif" style="margin:0;font-size:26px">Unified Cloud Run Backend (~$0/mo)</h2>
         <p>Deploy <span class="mono">showcase-backend/</span> to GCP <span class="mono">us-central1</span> in one command (`min-instances=0`, `max-instances=2`, zero external database fees). It mounts real <span class="mono">07</span>, <span class="mono">08</span>, and <span class="mono">09</span> servers directly.</p>
       </div>
-      <a class="btn primary" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/showcase-backend" target="_blank" rel="noopener">Inspect Gateway Code ↗</a>
+      <a class="btn primary" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/showcase-backend" target="_blank" rel="noopener noreferrer">Inspect Gateway Code ↗</a>
     </div>
   </section>
 </main>
@@ -410,7 +416,7 @@
       <a href="https://allen5288.github.io/React-Apps-Collection/">React</a>
       <a href="https://allen5288.github.io/Devops-Apps-Collection/">DevOps</a>
     </div>
-    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener">github.com/Allen5288/NodeJS-Apps-Collection</a></div>
+    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/NodeJS-Apps-Collection" target="_blank" rel="noopener noreferrer">github.com/Allen5288/NodeJS-Apps-Collection</a></div>
   </div>
 </footer>
 
@@ -475,7 +481,7 @@ function renderProjects() {
       <div class="path">${esc(p.path)}</div>
       <div class="card-foot">
         ${p.labTarget ? `<button class="btn primary sm" type="button" data-open-lab="${esc(p.labTarget)}">Try Live Lab ↓</button>` : `<span style="font-size:12.5px;color:var(--muted)">Code &amp; schema</span>`}
-        <a class="btn sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener">Code ↗</a>
+        <a class="btn sm" href="https://github.com/Allen5288/NodeJS-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener noreferrer">Code ↗</a>
       </div>
     </article>
   `).join("");

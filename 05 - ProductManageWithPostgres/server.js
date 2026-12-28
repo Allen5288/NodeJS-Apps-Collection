@@ -13,8 +13,12 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(express.json()); // parse JSON bodies
-app.use(cors()); // enable CORS for all routes
+const allowedOrigins = (process.env.CORS_ORIGINS || "http://localhost:3000,http://localhost:5173")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(express.json({ limit: "100kb" })); // parse JSON bodies with size cap
+app.use(cors({ origin: allowedOrigins })); // restrict CORS to configured origins
 app.use(helmet()); // secure the app by setting various HTTP headers
 app.use(morgan("dev")); // log requests to the console
 

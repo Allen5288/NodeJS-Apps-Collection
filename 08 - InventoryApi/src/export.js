@@ -13,7 +13,10 @@
 // the same rounding the store's stockValue() uses.
 
 function csvEscape(value) {
-  const text = String(value);
+  let text = value === null || value === undefined ? '' : String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text.trimStart())) {
+    text = `'${text}`;
+  }
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }

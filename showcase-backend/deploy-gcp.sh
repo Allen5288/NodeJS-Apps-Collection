@@ -90,7 +90,7 @@ gcloud run deploy "$SERVICE" \
   --concurrency 40 \
   --timeout 15s \
   ${SA_FLAG[@]+"${SA_FLAG[@]}"} \
-  --set-env-vars "ALLOWED_ORIGINS=$ALLOWED_ORIGINS,RATE_LIMIT_MAX=60,WRITE_RATE_LIMIT_MAX=20,GLOBAL_RATE_LIMIT_MAX=240"
+  --set-env-vars "^@^ALLOWED_ORIGINS=$ALLOWED_ORIGINS@RATE_LIMIT_MAX=60@WRITE_RATE_LIMIT_MAX=20@GLOBAL_RATE_LIMIT_MAX=240"
 
 URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format="value(status.url)")
 echo ""
