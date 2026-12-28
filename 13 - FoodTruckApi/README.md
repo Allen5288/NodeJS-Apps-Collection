@@ -49,6 +49,11 @@ The kitchen works the queue oldest first, moving each order
   best sellers, and what sold out — and `GET /orders.csv` is
   the same day as a file for the accountant. Cancelled orders
   never count as takings, but they are never hidden either.
+- The staff side is staff-only: moving an order, adjusting
+  stock and the end-of-day reads need the `x-api-key` header,
+  while the menu, placing an order and the queue stay open as
+  they are at the window. Writes are rate-limited per IP, so a
+  script cannot flood the queue or guess the key at full speed.
 - Orders survive a restart: orders live in `data/orders.json`,
   saved atomically with fsync on every change, so the queue is
   still there after a reboot or a power cut.
@@ -173,6 +178,43 @@ rows end CRLF — and customer-typed text starting with
 `= + - @` gets a leading apostrophe so it cannot open as a
 spreadsheet formula.
 
+## 2026-12-29 — Day 5: staff API key, rate limiting, gateway mount
+
+Commit 5 of 5 — case finished. The customer side stays open,
+as it is at the window: `GET /menu`, `POST /orders` and reading
+the queue need no key. The staff side now needs one
+(`src/auth.js`): `PATCH /orders/:id/status`,
+`POST /menu/:id/stock-adjustments`, `GET /summary` and
+`GET /orders.csv` — the last two because takings and customer
+names are not for the queue board — check the `x-api-key`
+header against `FOOD_TRUCK_API_KEY` in constant time, and a
+missing or wrong key is a `401 UNAUTHORISED` in the usual error
+shape with nothing read or written. With no env var set the key
+is the documented dev default `dev-key-change-me`, deliberately
+obvious so nobody mistakes it for a real secret; set
+`FOOD_TRUCK_API_KEY` before this is reachable from anywhere
+but localhost.
+
+Writes are rate-limited per IP (`src/rateLimit.js`, same shape
+as the earlier cases): 60 a minute by default
+(`FOOD_TRUCK_RATE_LIMIT_MAX` / `FOOD_TRUCK_RATE_LIMIT_WINDOW_MS`,
+`0` disables), covering placing an order, status moves, stock
+adjustments and the two staff reads. The limit is checked
+before the key, so key guessing itself is throttled, and every
+attempt counts; over the limit is `429 RATE_LIMITED` with
+`Retry-After`. Public reads stay unlimited. The client address
+is the socket address only — `X-Forwarded-For` is not trusted,
+because any client can send it and mint a fresh bucket per
+request. People behind one shared connection share a bucket;
+60 a minute sits well above a real lunch rush from one address.
+
+The finished case is mounted in the showcase gateway at
+`/food-truck/*` (`showcase-backend/`): three seeded orders
+stamped relative to startup so the book is always today's
+trading, the demo key on the staff side, a 50-record sandbox
+cap on placed orders, and the Dockerfile copy lines to match.
+The gateway's own stricter write limit applies first there.
+
 ## Five-day plan
 
 1. Day 1 (done): menu, place/list/get orders,
@@ -183,11 +225,12 @@ spreadsheet formula.
 3. Day 3 (done): sold-out / stock counts per menu
    item, checked at placement so the truck never sells the
    last brownie twice.
-4. Day 4 (this commit): day summary (orders, takings, GST,
+4. Day 4 (done): day summary (orders, takings, GST,
    best sellers) and a CSV export of the day's orders for
    the accountant.
-5. Day 5: API key on staff writes, write rate limiting, and
-   mounting in the showcase gateway. Case finished.
+5. Day 5 (done): API key on staff writes and staff reads,
+   write rate limiting, and mounting in the showcase
+   gateway at `/food-truck/*`. Case finished.
 
 ## Run it
 
@@ -205,27 +248,35 @@ curl -X POST http://localhost:3005/orders \
 curl http://localhost:3005/orders
 curl 'http://localhost:3005/orders?status=queued'
 curl http://localhost:3005/orders/1
+# Staff calls carry the key (dev default shown; set
+# FOOD_TRUCK_API_KEY for anything beyond localhost):
 curl -X PATCH http://localhost:3005/orders/1/status \
   -H 'Content-Type: application/json' \
+  -H 'x-api-key: dev-key-change-me' \
   -d '{"status":"preparing"}'
 # Cancelling works only while an order is still queued:
 curl -X PATCH http://localhost:3005/orders/2/status \
   -H 'Content-Type: application/json' \
+  -H 'x-api-key: dev-key-change-me' \
   -d '{"status":"cancelled","reason":"train to catch"}'
 # Staff: a fresh tray of brownies, or mark an item sold out by
 # adjusting away exactly what GET /menu says is left:
 curl -X POST http://localhost:3005/menu/brownie/stock-adjustments \
   -H 'Content-Type: application/json' \
+  -H 'x-api-key: dev-key-change-me' \
   -d '{"delta":12,"reason":"second tray out of the oven"}'
 # End of day: the summary, and the file for the accountant:
-curl http://localhost:3005/summary
-curl -OJ http://localhost:3005/orders.csv
+curl -H 'x-api-key: dev-key-change-me' http://localhost:3005/summary
+curl -OJ -H 'x-api-key: dev-key-change-me' http://localhost:3005/orders.csv
 curl http://localhost:3005/health
 ```
 
 `PORT` changes the port (default 3005) and
 `FOOD_TRUCK_DATA_FILE` changes where orders are stored
-(default `data/orders.json`).
+(default `data/orders.json`). `FOOD_TRUCK_API_KEY` sets the
+staff key; `FOOD_TRUCK_RATE_LIMIT_MAX` and
+`FOOD_TRUCK_RATE_LIMIT_WINDOW_MS` tune the write limit
+(default 60 per minute per IP, `0` disables).
 
 ## Honest limits
 
@@ -256,13 +307,20 @@ curl http://localhost:3005/health
 - No payments and no customer accounts: the API prices the
   order and queues it; money moves by the truck's usual means
   and the name on the order is how it is called out.
-- Placing an order is open, as it is at the window, and
-  status moves, stock adjustments, the summary and the CSV
-  export are open too for now; the staff side gets its API
-  key and rate limiting on day 5, before this is reachable
-  from anywhere but localhost. The summary and the export
+- Placing an order and reading the queue are open, as they
+  are at the window — names on the queue are called out in
+  public anyway. Status moves, stock adjustments, the
+  summary and the CSV export need the staff key, but it is
+  one shared key, not per-person accounts: it says "staff",
+  not who. The dev default key is public knowledge by
+  design, so a deployment that does not set
+  `FOOD_TRUCK_API_KEY` is not protected in any real sense.
+  The summary and the export
   cover the whole order book, because one book is one day
   (a fresh day is a fresh data file, as with stock counts) —
   there is no date filter to get wrong.
+- Rate limiting is per IP and in memory: people behind one
+  shared connection share a bucket, and a restart resets the
+  windows. It is abuse damping for one truck, not a quota.
 - Single file, single process: `data/orders.json` suits one
   truck, not concurrent writers.
