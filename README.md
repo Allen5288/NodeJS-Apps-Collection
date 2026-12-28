@@ -65,11 +65,11 @@ Pet boarding bookings for a Sydney pet-boarding business: pet and owner details,
 
 ### 13. [FoodTruckApi](./13%20-%20FoodTruckApi/README.md)
 
-Menu and order queue for a Sydney food truck: GST-inclusive menu prices in integer cents, orders priced on the server from item and quantity only, a prep-time estimate from queue depth so the wait quoted at placement reflects the lunch rush, duplicate items merged, per-item and per-order quantity caps, and durable JSON persistence. Day 1 of 5 — status flow, sold-out/stock, day summary and export, then staff auth, rate limiting and the gateway mount to follow.
+Menu and order queue for a Sydney food truck: GST-inclusive menu prices in integer cents, orders priced on the server from item and quantity only, a prep-time estimate from queue depth so the wait quoted at placement reflects the lunch rush, duplicate items merged, per-item and per-order quantity caps, a guarded `queued -> preparing -> ready -> collected` status flow (cancel only while queued), per-item sold-out/stock counts checked at placement, a `GET /summary` end-of-day read (takings, GST, best sellers, sold out), a `GET /orders.csv` export for the accountant, `x-api-key` auth on staff writes and staff reads, per-IP write rate limiting, and durable JSON persistence. Mounted in the showcase gateway at `/food-truck/*`.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
-Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, `11 - HireApi`, and `12 - PetBoardingApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
+Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, `11 - HireApi`, `12 - PetBoardingApi`, and `13 - FoodTruckApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
 
 <!-- Additional projects will be added here as the collection grows -->
 
