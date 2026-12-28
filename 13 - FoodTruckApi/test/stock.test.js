@@ -17,7 +17,7 @@ import { OrderStore } from "../src/store.js";
 const NOW = Date.parse("2026-01-15T02:00:00.000Z");
 
 async function withServer(options, run) {
-  const server = createApp({ now: () => NOW, ...options });
+  const server = createApp({ now: () => NOW, apiKey: null, ...options });
   await new Promise((resolve) => server.listen(0, resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
