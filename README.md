@@ -67,6 +67,10 @@ Pet boarding bookings for a Sydney pet-boarding business: pet and owner details,
 
 Menu and order queue for a Sydney food truck: GST-inclusive menu prices in integer cents, orders priced on the server from item and quantity only, a prep-time estimate from queue depth so the wait quoted at placement reflects the lunch rush, duplicate items merged, per-item and per-order quantity caps, a guarded `queued -> preparing -> ready -> collected` status flow (cancel only while queued), per-item sold-out/stock counts checked at placement, a `GET /summary` end-of-day read (takings, GST, best sellers, sold out), a `GET /orders.csv` export for the accountant, `x-api-key` auth on staff writes and staff reads, per-IP write rate limiting, and durable JSON persistence. Mounted in the showcase gateway at `/food-truck/*`.
 
+### 14. [BikeRepairApi](./14%20-%20BikeRepairApi/README.md)
+
+Repair jobs for a Sydney bike workshop: a GST-inclusive price board in integer cents, jobs priced on the server from catalogue ids with the lines snapshotted at drop-off, a deposit of half rounded up to the nearest dollar (waived under $50) with the balance due at pickup, bench-time estimates recorded per job, and durable JSON persistence. Day 1 of 5: price board, drop-off, job book.
+
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
 Unified, zero-dependency Node 22 Cloud Run container (`us-central1`, scale-to-zero) that mounts `07 - BookingApi`, `08 - InventoryApi`, `09 - TaskApi`, `10 - QuoteApi`, `11 - HireApi`, `12 - PetBoardingApi`, and `13 - FoodTruckApi` directly alongside sandbox endpoints for `00`, `01`, `02`, and `05`.
