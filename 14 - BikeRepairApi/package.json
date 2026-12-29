@@ -1,0 +1,15 @@
+{
+  "name": "bike-repair-api",
+  "version": "0.1.0",
+  "description": "Bike workshop repair job API: GST-inclusive service prices in integer cents, server-side pricing with deposit, JSON persistence",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
