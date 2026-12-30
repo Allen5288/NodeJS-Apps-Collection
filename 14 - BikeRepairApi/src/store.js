@@ -45,5 +45,13 @@ export function createStore(filePath) {
       await save();
       return job;
     },
+      async update(job) {
+      const all = await load();
+      const index = all.findIndex((entry) => entry.id === job.id);
+      if (index === -1) return null;
+      all[index] = job;
+      await save();
+      return job;
+    },
   };
 }
