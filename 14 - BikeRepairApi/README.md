@@ -49,8 +49,13 @@ port and the JSON data file.
 - `POST /jobs` — drop a bike off:
   `{ customerName, phone, bikeDescription, serviceId, addOnIds?, notes? }`.
   Returns `201` with the priced job (`status: "received"`).
-- `GET /jobs` — the job book, oldest first.
+- `GET /jobs` — the job book, oldest first. `?status=` filters to
+  one status (`received`, `in-progress`, `ready`, `collected`,
+  `cancelled`); an unknown filter is a `422`.
 - `GET /jobs/:id` — one job.
+- `PATCH /jobs/:id/status` — move a job one step: `{ status }`.
+  Guarded transitions only (see day 2 below); an invalid move is a
+  `409`, an unknown status a `422`, an unknown job a `404`.
 
 ## 2026-12-30 — Day 1: price board, drop-off, job book
 
@@ -64,11 +69,31 @@ up to a dollar and waived under $50), snapshots the lines, and
 stores it as `received` in durable JSON (`src/store.js`).
 `GET /jobs` lists oldest first; `GET /jobs/:id` reads one job.
 
+## 2026-12-31 — Day 2: guarded status flow and list filters
+
+Commit 2 of 5. `PATCH /jobs/:id/status` moves a job one step at
+a time along the bench — `received -> in-progress -> ready ->
+collected` — with the transition table in `src/status.js`. A job
+can be cancelled only while it is `received` or `in-progress`;
+once it is `ready` it can no longer be cancelled, and `collected`
+and `cancelled` are terminal. Skipping a step, going backwards or
+moving a terminal job is a `409 INVALID_TRANSITION` naming the
+current status, the requested status and the transitions still
+allowed, in the same error shape as day 1; an unknown status
+value is a `422` and an unknown job a `404`. Every accepted move
+appends `{ status, at }` to the job's `statusHistory` (seeded with
+`received` at drop-off) and updates `updatedAt`, persisted through
+the store's new `update`. `GET /jobs?status=` filters the job book
+to one status, validated against the known statuses; without the
+filter the list is unchanged, oldest first.
+
+Tests: `npm test` — 20 tests (11 from day 1 plus 9 new in
+`test/status.test.js`: the full walk with history, skipped steps,
+cancel from each state, terminal states, unknown status and job,
+and the status filter with its invalid case).
+
 ## Plan for the rest of the case
 
-- Day 2: guarded status flow
-  (`received -> in-progress -> ready -> collected`, cancel rules)
-  with list filters.
 - Day 3: parts needed per job with stock counts checked before
   work starts, and extra-work approval that reprices the job.
 - Day 4: `GET /summary` for the counter and `GET /jobs.csv` for
