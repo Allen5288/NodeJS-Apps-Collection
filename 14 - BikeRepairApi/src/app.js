@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ADD_ONS, SERVICES } from "./services.js";
 import { priceJob } from "./pricing.js";
+import { allowedTransitions, canTransition, isKnownStatus, JOB_STATUSES } from "./status.js";
 import { normaliseJobInput, validateJobInput } from "./validate.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -72,15 +73,24 @@ export function createApp({ store, now = () => new Date() }) {
           benchMinutes: priced.benchMinutes,
           createdAt,
           updatedAt: createdAt,
+          statusHistory: [{ status: "received", at: createdAt }],
         };
         await store.add(job);
         return sendJson(res, 201, { job });
       }
 
       if (req.method === "GET" && path === "/jobs") {
+        const statusFilter = url.searchParams.get("status");
+        if (statusFilter !== null && !isKnownStatus(statusFilter)) {
+          return sendError(res, 422, "VALIDATION_FAILED", "status filter is invalid", [
+            { field: "status", message: `status must be one of: ${JOB_STATUSES.join(", ")}` },
+          ]);
+        }
         const jobs = await store.list();
-        jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        return sendJson(res, 200, { jobs });
+        const visible =
+          statusFilter === null ? jobs : jobs.filter((job) => job.status === statusFilter);
+        visible.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return sendJson(res, 200, { jobs: visible });
       }
 
       const jobMatch = path.match(/^\/jobs\/([^/]+)$/);
@@ -88,6 +98,49 @@ export function createApp({ store, now = () => new Date() }) {
         const job = await store.get(decodeURIComponent(jobMatch[1]));
         if (!job) return sendError(res, 404, "NOT_FOUND", "job not found");
         return sendJson(res, 200, { job });
+      }
+
+      const statusMatch = path.match(/^\/jobs\/([^/]+)\/status$/);
+      if (req.method === "PATCH" && statusMatch) {
+        const { value: body, error } = await readJsonBody(req);
+        if (error) return sendError(res, 400, "BAD_REQUEST", error);
+
+        const job = await store.get(decodeURIComponent(statusMatch[1]));
+        if (!job) return sendError(res, 404, "NOT_FOUND", "job not found");
+
+        const requested = body?.status;
+        if (!isKnownStatus(requested)) {
+          return sendError(res, 422, "VALIDATION_FAILED", "status is invalid", [
+            { field: "status", message: `status must be one of: ${JOB_STATUSES.join(", ")}` },
+          ]);
+        }
+
+        if (!canTransition(job.status, requested)) {
+          return sendError(
+            res,
+            409,
+            "INVALID_TRANSITION",
+            `job cannot move from ${job.status} to ${requested}`,
+            {
+              currentStatus: job.status,
+              requestedStatus: requested,
+              allowedTransitions: allowedTransitions(job.status),
+            },
+          );
+        }
+
+        const at = now().toISOString();
+        const history = Array.isArray(job.statusHistory)
+          ? job.statusHistory
+          : [{ status: job.status, at: job.createdAt }];
+        const updated = {
+          ...job,
+          status: requested,
+          statusHistory: [...history, { status: requested, at }],
+          updatedAt: at,
+        };
+        await store.update(updated);
+        return sendJson(res, 200, { job: updated });
       }
 
       return sendError(res, 404, "NOT_FOUND", "route not found");

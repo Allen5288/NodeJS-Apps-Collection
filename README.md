@@ -69,7 +69,7 @@ Menu and order queue for a Sydney food truck: GST-inclusive menu prices in integ
 
 ### 14. [BikeRepairApi](./14%20-%20BikeRepairApi/README.md)
 
-Repair jobs for a Sydney bike workshop: a GST-inclusive price board in integer cents, jobs priced on the server from catalogue ids with the lines snapshotted at drop-off, a deposit of half rounded up to the nearest dollar (waived under $50) with the balance due at pickup, bench-time estimates recorded per job, and durable JSON persistence. Day 1 of 5: price board, drop-off, job book.
+Repair jobs for a Sydney bike workshop: a GST-inclusive price board in integer cents, jobs priced on the server from catalogue ids with the lines snapshotted at drop-off, a deposit of half rounded up to the nearest dollar (waived under $50) with the balance due at pickup, bench-time estimates recorded per job, and durable JSON persistence. Day 1 of 5: price board, drop-off, job book. Day 2 adds the guarded status flow and a status list filter.
 
 ### Showcase Cloud Run Gateway ([`showcase-backend/`](./showcase-backend/))
 
