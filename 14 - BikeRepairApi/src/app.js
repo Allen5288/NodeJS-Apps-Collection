@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { ADD_ONS, SERVICES } from "./services.js";
-import { priceJob } from "./pricing.js";
+import { initialStock, PARTS } from "./parts.js";
+import { priceJob, repriceWithExtraWork } from "./pricing.js";
 import { allowedTransitions, canTransition, isKnownStatus, JOB_STATUSES } from "./status.js";
-import { normaliseJobInput, validateJobInput } from "./validate.js";
+import {
+  normaliseExtraWorkInput,
+  normaliseJobInput,
+  validateExtraWorkInput,
+  validateJobInput,
+} from "./validate.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -34,6 +40,21 @@ async function readJsonBody(req) {
   }
 }
 
+// Extra work can only be proposed or decided while the bike is
+// still with the workshop and not yet ready for pickup.
+const EXTRA_WORK_STATUSES = new Set(["received", "in-progress"]);
+
+// Which requested parts the shelf cannot cover right now.
+function shortages(parts, stock) {
+  return parts
+    .filter((part) => (stock[part.partId] ?? 0) < part.qty)
+    .map((part) => ({
+      partId: part.partId,
+      requested: part.qty,
+      available: stock[part.partId] ?? 0,
+    }));
+}
+
 export function createApp({ store, now = () => new Date() }) {
   return async function handler(req, res) {
     const url = new URL(req.url, "http://localhost");
@@ -46,6 +67,17 @@ export function createApp({ store, now = () => new Date() }) {
 
       if (req.method === "GET" && path === "/services") {
         return sendJson(res, 200, { services: SERVICES, addOns: ADD_ONS });
+      }
+
+      if (req.method === "GET" && path === "/parts") {
+        const stock = await store.getStock(initialStock());
+        const parts = PARTS.map((part) => ({
+          id: part.id,
+          name: part.name,
+          priceCents: part.priceCents,
+          stock: stock[part.id] ?? 0,
+        }));
+        return sendJson(res, 200, { parts });
       }
 
       if (req.method === "POST" && path === "/jobs") {
@@ -74,6 +106,7 @@ export function createApp({ store, now = () => new Date() }) {
           createdAt,
           updatedAt: createdAt,
           statusHistory: [{ status: "received", at: createdAt }],
+          extraWork: [],
         };
         await store.add(job);
         return sendJson(res, 201, { job });
@@ -141,6 +174,151 @@ export function createApp({ store, now = () => new Date() }) {
         };
         await store.update(updated);
         return sendJson(res, 200, { job: updated });
+      }
+
+
+      const extraWorkMatch = path.match(/^\/jobs\/([^/]+)\/extra-work$/);
+      if (req.method === "POST" && extraWorkMatch) {
+        const { value: body, error } = await readJsonBody(req);
+        if (error) return sendError(res, 400, "BAD_REQUEST", error);
+
+        const errors = validateExtraWorkInput(body);
+        if (errors.length > 0) {
+          return sendError(res, 422, "VALIDATION_FAILED", "extra work input is invalid", errors);
+        }
+        const quote = normaliseExtraWorkInput(body);
+        const jobId = decodeURIComponent(extraWorkMatch[1]);
+
+        // Stock is checked before the quote goes to the customer,
+        // but not reserved: the shelf is only committed when the
+        // customer approves, so approval checks again.
+        const outcome = await store.transact(initialStock(), ({ jobs, stock }) => {
+          const job = jobs.find((entry) => entry.id === jobId);
+          if (!job) return { result: { status: 404 } };
+          if (!EXTRA_WORK_STATUSES.has(job.status)) {
+            return { result: { status: 409, code: "JOB_NOT_OPEN", currentStatus: job.status } };
+          }
+          const short = shortages(quote.parts, stock);
+          if (short.length > 0) {
+            return { result: { status: 409, code: "INSUFFICIENT_STOCK", shortages: short } };
+          }
+          const at = now().toISOString();
+          const approval = {
+            id: randomUUID(),
+            ...quote,
+            status: "pending",
+            proposedAt: at,
+            decidedAt: null,
+          };
+          const updated = {
+            ...job,
+            extraWork: [...(job.extraWork ?? []), approval],
+            updatedAt: at,
+          };
+          jobs[jobs.findIndex((entry) => entry.id === jobId)] = updated;
+          return { result: { status: 201, job: structuredClone(updated), approval }, changed: true };
+        });
+
+        if (outcome.status === 404) return sendError(res, 404, "NOT_FOUND", "job not found");
+        if (outcome.code === "JOB_NOT_OPEN") {
+          return sendError(res, 409, outcome.code, "extra work needs an open job", {
+            currentStatus: outcome.currentStatus,
+          });
+        }
+        if (outcome.code === "INSUFFICIENT_STOCK") {
+          return sendError(res, 409, outcome.code, "not enough stock for this extra work", {
+            shortages: outcome.shortages,
+          });
+        }
+        return sendJson(res, 201, { job: outcome.job, extraWork: outcome.approval });
+      }
+
+      const decisionMatch = path.match(
+        /^\/jobs\/([^/]+)\/extra-work\/([^/]+)\/(approve|reject)$/,
+      );
+      if (req.method === "POST" && decisionMatch) {
+        const jobId = decodeURIComponent(decisionMatch[1]);
+        const approvalId = decodeURIComponent(decisionMatch[2]);
+        const decision = decisionMatch[3];
+
+        // One transaction: re-check stock, decrement it, append the
+        // snapshotted lines and reprice — or change nothing at all.
+        // A shortage at approval leaves the quote pending, so it can
+        // still be approved once parts arrive (or rejected).
+        const outcome = await store.transact(initialStock(), ({ jobs, stock }) => {
+          const job = jobs.find((entry) => entry.id === jobId);
+          if (!job) return { result: { status: 404, what: "job" } };
+          const approval = (job.extraWork ?? []).find((entry) => entry.id === approvalId);
+          if (!approval) return { result: { status: 404, what: "extra work" } };
+          if (approval.status !== "pending") {
+            return { result: { status: 409, code: "ALREADY_DECIDED", approvalStatus: approval.status } };
+          }
+          if (!EXTRA_WORK_STATUSES.has(job.status)) {
+            return { result: { status: 409, code: "JOB_NOT_OPEN", currentStatus: job.status } };
+          }
+          if (decision === "approve") {
+            const short = shortages(approval.parts, stock);
+            if (short.length > 0) {
+              return { result: { status: 409, code: "INSUFFICIENT_STOCK", shortages: short } };
+            }
+          }
+
+          const at = now().toISOString();
+          const decided = {
+            ...approval,
+            status: decision === "approve" ? "approved" : "rejected",
+            decidedAt: at,
+          };
+          let updated = {
+            ...job,
+            extraWork: job.extraWork.map((entry) => (entry.id === approvalId ? decided : entry)),
+            updatedAt: at,
+          };
+          if (decision === "approve") {
+            for (const part of approval.parts) stock[part.partId] -= part.qty;
+            const extraLines = [
+              ...(approval.labourCents > 0
+                ? [{
+                    kind: "extra-labour",
+                    id: approval.id,
+                    name: approval.description,
+                    priceCents: approval.labourCents,
+                  }]
+                : []),
+              ...approval.parts.map((part) => ({
+                kind: "part",
+                id: part.partId,
+                name: part.name,
+                qty: part.qty,
+                unitPriceCents: part.unitPriceCents,
+                priceCents: part.lineTotalCents,
+              })),
+            ];
+            updated = { ...updated, ...repriceWithExtraWork(job, extraLines, approval.benchMinutes) };
+          }
+          jobs[jobs.findIndex((entry) => entry.id === jobId)] = updated;
+          return { result: { status: 200, job: structuredClone(updated) }, changed: true };
+        });
+
+        if (outcome.status === 404) {
+          return sendError(res, 404, "NOT_FOUND", `${outcome.what} not found`);
+        }
+        if (outcome.code === "INSUFFICIENT_STOCK") {
+          return sendError(res, 409, outcome.code, "not enough stock for this extra work", {
+            shortages: outcome.shortages,
+          });
+        }
+        if (outcome.code === "ALREADY_DECIDED") {
+          return sendError(res, 409, outcome.code, "this extra work was already decided", {
+            approvalStatus: outcome.approvalStatus,
+          });
+        }
+        if (outcome.code === "JOB_NOT_OPEN") {
+          return sendError(res, 409, outcome.code, "extra work needs an open job", {
+            currentStatus: outcome.currentStatus,
+          });
+        }
+        return sendJson(res, 200, { job: outcome.job });
       }
 
       return sendError(res, 404, "NOT_FOUND", "route not found");

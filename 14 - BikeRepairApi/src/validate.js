@@ -1,3 +1,4 @@
+import { findPart } from "./parts.js";
 import { findAddOn, findService } from "./services.js";
 
 const ALLOWED_FIELDS = new Set([
@@ -81,5 +82,91 @@ export function normaliseJobInput(body) {
     serviceId: body.serviceId,
     addOnIds: body.addOnIds ?? [],
     notes: body.notes?.trim() ? body.notes.trim() : null,
+  };
+}
+
+const EXTRA_WORK_FIELDS = new Set(["description", "labourCents", "benchMinutes", "parts"]);
+
+// Extra work found on the bench: a description the customer can say
+// yes to, the labour charge and bench time, and the parts needed.
+// Part prices are never accepted from the client — only ids and
+// quantities — so a tampered request cannot set its own bill.
+export function validateExtraWorkInput(body) {
+  const errors = [];
+  if (!isPlainObject(body)) return ["body must be a JSON object"];
+
+  for (const key of Object.keys(body)) {
+    if (!EXTRA_WORK_FIELDS.has(key)) errors.push(`unknown field: ${key}`);
+  }
+
+  checkText(errors, body, "description", { max: 200 });
+
+  if (body.labourCents !== undefined) {
+    if (!Number.isInteger(body.labourCents) || body.labourCents < 0 || body.labourCents > 200000) {
+      errors.push("labourCents must be an integer between 0 and 200000");
+    }
+  }
+
+  if (body.benchMinutes !== undefined) {
+    if (!Number.isInteger(body.benchMinutes) || body.benchMinutes < 0 || body.benchMinutes > 480) {
+      errors.push("benchMinutes must be an integer between 0 and 480");
+    }
+  }
+
+  const parts = body.parts ?? [];
+  if (!Array.isArray(parts)) {
+    errors.push("parts must be an array");
+  } else {
+    if (parts.length > 20) errors.push("parts must have at most 20 entries");
+    const seen = new Set();
+    for (const entry of parts) {
+      if (!isPlainObject(entry)) {
+        errors.push("each part must be an object with partId and qty");
+        continue;
+      }
+      for (const key of Object.keys(entry)) {
+        if (key !== "partId" && key !== "qty") errors.push(`unknown field: parts.${key}`);
+      }
+      if (typeof entry.partId !== "string" || !findPart(entry.partId)) {
+        errors.push(`parts contains an unknown part: ${String(entry.partId)}`);
+      } else if (seen.has(entry.partId)) {
+        errors.push(`parts contains a duplicate: ${entry.partId}`);
+      }
+      seen.add(entry.partId);
+      if (!Number.isInteger(entry.qty) || entry.qty < 1 || entry.qty > 20) {
+        errors.push(`qty for ${String(entry.partId)} must be an integer between 1 and 20`);
+      }
+    }
+  }
+
+  const hasLabour = Number.isInteger(body.labourCents) && body.labourCents > 0;
+  if (!hasLabour && Array.isArray(parts) && parts.length === 0) {
+    errors.push("extra work needs labourCents above 0, parts, or both");
+  }
+
+  return errors;
+}
+
+// Snapshot the quote: part names and unit prices are copied from the
+// catalogue now, so approval later charges what the customer was
+// shown, not whatever the shelf price has become since.
+export function normaliseExtraWorkInput(body) {
+  const parts = (body.parts ?? []).map((entry) => {
+    const part = findPart(entry.partId);
+    return {
+      partId: part.id,
+      name: part.name,
+      qty: entry.qty,
+      unitPriceCents: part.priceCents,
+      lineTotalCents: part.priceCents * entry.qty,
+    };
+  });
+  const labourCents = body.labourCents ?? 0;
+  return {
+    description: body.description.trim(),
+    labourCents,
+    benchMinutes: body.benchMinutes ?? 0,
+    parts,
+    totalCents: labourCents + parts.reduce((sum, part) => sum + part.lineTotalCents, 0),
   };
 }

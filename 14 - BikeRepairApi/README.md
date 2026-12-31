@@ -22,8 +22,13 @@ drop-off.
   edit cannot rewrite what a customer was quoted.
 - Bench time is recorded with the job (`benchMinutes` from the
   service plus add-ons), ready for turnaround estimates.
-- Jobs survive a restart: jobs live in `data/jobs.json`, saved
-  atomically with fsync on every change.
+- Extra work found on the bench is quoted before it is done: the
+  parts needed are checked against shelf stock, the customer
+  approves or rejects the quote, and only approval takes parts off
+  the shelf and reprices the job.
+- Jobs and stock survive a restart: both live in `data/jobs.json`,
+  saved together atomically with fsync on every change, so stock
+  and the job it was fitted to can never disagree after a crash.
 - Errors a client can act on: every error is one shape (`code`,
   `message`, `correlationId`, plus `details` for validation), and
   validation names every problem in one `422` instead of one
@@ -56,6 +61,21 @@ port and the JSON data file.
 - `PATCH /jobs/:id/status` — move a job one step: `{ status }`.
   Guarded transitions only (see day 2 below); an invalid move is a
   `409`, an unknown status a `422`, an unknown job a `404`.
+- `GET /parts` — the parts shelf: GST-inclusive `priceCents` and
+  the `stock` count available right now.
+- `POST /jobs/:id/extra-work` — quote extra work found on the
+  bench: `{ description, labourCents?, benchMinutes?, parts? }`
+  where each part is `{ partId, qty }`. Priced by the server and
+  stock-checked, but nothing is reserved or charged yet; returns
+  `201` with the pending quote. Short stock is a `409` naming each
+  shortage.
+- `POST /jobs/:id/extra-work/:approvalId/approve` — the customer
+  said yes: stock is checked again and decremented, the quoted
+  lines are appended to the job, and the total, GST and balance
+  are repriced (the deposit already collected does not move).
+- `POST /jobs/:id/extra-work/:approvalId/reject` — the customer
+  said no: price and stock are untouched. A decided quote cannot
+  be decided again (`409`).
 
 ## 2026-12-30 — Day 1: price board, drop-off, job book
 
@@ -87,15 +107,45 @@ the store's new `update`. `GET /jobs?status=` filters the job book
 to one status, validated against the known statuses; without the
 filter the list is unchanged, oldest first.
 
-Tests: `npm test` — 20 tests (11 from day 1 plus 9 new in
+Tests: `npm test` — 19 tests (10 from day 1 plus 9 new in
 `test/status.test.js`: the full walk with history, skipped steps,
 cancel from each state, terminal states, unknown status and job,
 and the status filter with its invalid case).
 
+## 2027-01-01 — Day 3: parts, stock and extra-work approval
+
+Commit 3 of 5. `GET /parts` lists the eight shelf parts
+(`src/parts.js` — GST-inclusive prices, seeded stock counts).
+`POST /jobs/:id/extra-work` quotes extra work the mechanic found:
+description, labour, bench minutes and the parts needed by id and
+quantity only, never a client-sent price. The quote snapshots part
+names and unit prices and is checked against stock before it goes
+to the customer, but stock is not reserved yet — a quote the
+customer may reject should not empty the shelf. Approval
+(`.../approve`) therefore checks stock again inside one store
+transaction: if another job took the parts in between, approval is
+a `409 INSUFFICIENT_STOCK` and the quote stays pending; otherwise
+stock is decremented, the snapshotted labour and part lines are
+appended, and the job is repriced (`src/pricing.js`) — new total,
+GST backed out of it, and the whole increase on the balance,
+because the deposit was already collected at drop-off and does not
+move. Rejection changes neither price nor stock, a decided quote
+cannot be decided twice, and extra work is only open while the job
+is `received` or `in-progress`. Jobs and stock now persist in the
+same data file and save together (`src/store.js`, which also
+serialises writes so two approvals cannot both take the last part);
+data files written before stock existed still load, with stock
+seeded from the catalogue.
+
+Tests: `npm test` — 30 tests (19 before plus 11 new in
+`test/parts.test.js`: the shelf listing, quote without side
+effects, approval repricing and stock decrement, rejection,
+double-decision, shortages at quote and at approval, validation,
+labour-only work, closed jobs, and restart with a pre-stock data
+file).
+
 ## Plan for the rest of the case
 
-- Day 3: parts needed per job with stock counts checked before
-  work starts, and extra-work approval that reprices the job.
 - Day 4: `GET /summary` for the counter and `GET /jobs.csv` for
   the accountant.
 - Day 5: `x-api-key` auth on staff writes, per-IP write rate
