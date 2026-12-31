@@ -42,3 +42,24 @@ export function priceJob(serviceId, addOnIds) {
     benchMinutes,
   };
 }
+
+// Reprice a job after approved extra work. The extra lines were
+// snapshotted when the work was proposed, so the customer pays the
+// quote they approved even if the catalogue moves in between. The
+// deposit is NOT recalculated: it was already collected at drop-off,
+// so the whole increase lands on the balance due at pickup. GST is
+// backed out of the new total, exactly as at drop-off.
+export function repriceWithExtraWork(job, extraLines, extraBenchMinutes) {
+  const lines = [...job.lines, ...extraLines];
+  const totalCents = lines.reduce((sum, line) => sum + line.priceCents, 0);
+  const gstCents = gstInsideCents(totalCents);
+  return {
+    lines,
+    totalCents,
+    gstCents,
+    subtotalExGstCents: totalCents - gstCents,
+    depositCents: job.depositCents,
+    balanceCents: totalCents - job.depositCents,
+    benchMinutes: job.benchMinutes + extraBenchMinutes,
+  };
+}
