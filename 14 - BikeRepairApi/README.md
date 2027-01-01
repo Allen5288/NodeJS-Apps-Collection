@@ -26,6 +26,11 @@ drop-off.
   parts needed are checked against shelf stock, the customer
   approves or rejects the quote, and only approval takes parts off
   the shelf and reprices the job.
+- The counter and the accountant read the same book:
+  `GET /summary` totals the day (jobs by status, bench minutes
+  left, deposits held, balances outstanding, parts to reorder),
+  and `GET /jobs.csv` exports every job in integer cents for the
+  books.
 - Jobs and stock survive a restart: both live in `data/jobs.json`,
   saved together atomically with fsync on every change, so stock
   and the job it was fitted to can never disagree after a crash.
@@ -76,6 +81,13 @@ port and the JSON data file.
 - `POST /jobs/:id/extra-work/:approvalId/reject` — the customer
   said no: price and stock are untouched. A decided quote cannot
   be decided again (`409`).
+- `GET /summary` — the counter view: counts by status, open jobs,
+  awaiting pickup, bench minutes still to do, pending extra-work
+  quotes, money split into collected revenue vs deposits held and
+  balances outstanding, and parts at two or fewer on the shelf.
+  Cancelled jobs are counted but excluded from all money figures.
+- `GET /jobs.csv` — one row per job, oldest first, integer cents,
+  as a CSV download. `?status=` filters exactly as on `GET /jobs`.
 
 ## 2026-12-30 — Day 1: price board, drop-off, job book
 
@@ -144,10 +156,40 @@ double-decision, shortages at quote and at approval, validation,
 labour-only work, closed jobs, and restart with a pre-stock data
 file).
 
+## 2027-01-02 — Day 4: counter summary and CSV export
+
+Commit 4 of 5. `GET /summary` (`src/report.js`) reads the same
+job book as every other endpoint, so the counter numbers cannot
+drift from `GET /jobs`: counts by status zero-filled, open jobs
+(received, in-progress, ready), bikes awaiting pickup, bench
+minutes still to do (received and in-progress only — a ready bike
+needs no more bench time), pending extra-work quotes with their
+quoted total, and the reorder list, parts at two or fewer on the
+shelf, emptiest first. Money is split by where the bike is:
+collected jobs are completed revenue with GST and ex-GST totals,
+while jobs still in the workshop carry the deposits held and the
+balances outstanding at pickup. Cancelled jobs stay in the status
+tally — the booking was taken — but are excluded from every money
+figure, because no work was done and no money changed hands.
+`GET /jobs.csv` is the accountant's copy of the book: one row per
+job, oldest first, the same `?status=` filter as the list
+endpoint, and money as integer cents exactly as stored so the
+export reconciles to the cent. The CSV follows RFC 4180 — CRLF
+line endings, fields with commas, quotes or line breaks wrapped
+in double quotes with inner quotes doubled — and customer text
+that starts with `=`, `+`, `-` or `@` is prefixed with an
+apostrophe, so a name, note or +61 phone number opens as text in
+a spreadsheet instead of running as a formula.
+
+Tests: 6 new unit tests in `test/report.test.js` — the empty-book
+summary with its reorder list, collected versus in-workshop money
+with a cancelled job excluded and a rejected quote ignored, the
+header-only empty CSV, oldest-first rows with unquoted cents,
+RFC 4180 quoting of commas, quotes and line breaks, and the
+formula guard.
+
 ## Plan for the rest of the case
 
-- Day 4: `GET /summary` for the counter and `GET /jobs.csv` for
-  the accountant.
 - Day 5: `x-api-key` auth on staff writes, per-IP write rate
   limiting, and mounting in the showcase gateway at
   `/bike-repair/*` (case finished).
