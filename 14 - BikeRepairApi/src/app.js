@@ -9,6 +9,7 @@ import {
   validateExtraWorkInput,
   validateJobInput,
 } from "./validate.js";
+import { jobsToCsv, summariseJobs } from "./report.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -78,6 +79,34 @@ export function createApp({ store, now = () => new Date() }) {
           stock: stock[part.id] ?? 0,
         }));
         return sendJson(res, 200, { parts });
+      }
+
+      if (req.method === "GET" && path === "/summary") {
+        const jobs = await store.list();
+        const stock = await store.getStock(initialStock());
+        const parts = PARTS.map((part) => ({
+          id: part.id,
+          name: part.name,
+          stock: stock[part.id] ?? 0,
+        }));
+        return sendJson(res, 200, { summary: summariseJobs(jobs, parts) });
+      }
+
+      if (req.method === "GET" && path === "/jobs.csv") {
+        const statusFilter = url.searchParams.get("status");
+        if (statusFilter !== null && !isKnownStatus(statusFilter)) {
+          return sendError(res, 422, "VALIDATION_FAILED", "status filter is invalid", [
+            { field: "status", message: `status must be one of: ${JOB_STATUSES.join(", ")}` },
+          ]);
+        }
+        const jobs = await store.list();
+        const visible =
+          statusFilter === null ? jobs : jobs.filter((job) => job.status === statusFilter);
+        res.writeHead(200, {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": 'attachment; filename="jobs.csv"',
+        });
+        return res.end(jobsToCsv(visible));
       }
 
       if (req.method === "POST" && path === "/jobs") {
